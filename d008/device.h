@@ -1,6 +1,7 @@
 #pragma once
 #include "store.h"
 #include "afe.h"
+#include "history.h"
 typedef struct {
     Config config;
     Soc soc;
@@ -16,7 +17,8 @@ void device_init(void);
 bool device_service(uint32_t ms);
 void device_measure(uint32_t tick,uint32_t ms);
 bool device_prepare_ota(void);
-bool device_save_soc(void);
+void device_release_ota(void);
+SaveStep device_checkpoint(bool *soc_saved);
 typedef enum { WRITE_FAILED, WRITE_DEFERRED, WRITE_DONE } WriteResult;
 WriteResult device_set_cycle(unsigned cycles);
 WriteResult device_set_soc(unsigned percent,uint32_t ms);

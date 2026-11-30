@@ -1,4 +1,5 @@
 #include "registers.h"
+#include "history.h"
 #include <string.h>
 
 uint16_t rtu_crc(const uint8_t *p,unsigned n)
@@ -105,7 +106,7 @@ unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint
                 for (unsigned i=0;i<count;++i) {
                     uint16_t value=0;
                     if (reg==0xc008 && count<=100) {
-                        if (i<store_events() && !store_event_at(i,&value)) {error=4; break;}
+                        if (i<history_count() && !history_at(i,&value)) {error=4; break;}
                     } else if (!effective && reg+i>=0x2540 && reg+i<0x2563) value=0xffff;
                     else if (!register_read(s,reg+i,&value)) {error=2; break;}
                     put(out+3+2*i,value);

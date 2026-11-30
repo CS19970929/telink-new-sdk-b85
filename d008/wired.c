@@ -159,7 +159,7 @@ void wired_poll(uint32_t ms)
     if (count && count<3 && clock_time()-first_edge>40000u) edges=0;
     irq_restore(irq);
     if (count>=3) {uart_enter(ms);return;}
-    if (transmitting || update_active()) return;
+    if (transmitting || update_active() || update_preparing()) return;
     if (!line_present()) {
         if (high_seen) gpio_set_output_en(TX,0);
         high_seen=false; startup=3; identity_count=0; return;

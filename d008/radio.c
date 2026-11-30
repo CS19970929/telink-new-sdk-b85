@@ -11,8 +11,15 @@ uint8_t device_address[6];
  * SEQ_ERR。65 可承载普通参数组，DVC 整组使用现有 0x42 分片事务。 */
 enum { D008_ATT_MTU=65 };
 static uint16_t lock_command;
-static bool ble_updating, protection_ready, retry_soc_after_disconnect;
-static uint32_t retry_soc_ms;
+static bool ble_updating, protection_ready, ota_offline_retry;
+enum { OTA_IDLE, OTA_START_QUEUED, OTA_SAVING } ota_stage;
+enum { OTA_PREPARE_MS=400, OTA_OFFLINE_SAVE_MS=1800, OTA_SAVE_RETRY_MS=5 };
+static bool ota_soc_saved, ota_offline_started;
+static uint32_t ota_prepare_ms, ota_attempt_ms;
+static union {
+    rf_packet_att_write_t packet;
+    uint8_t bytes[__builtin_offsetof(rf_packet_att_write_t,value)+sizeof(ota_startExt_t)];
+} ota_start_request;
 static RtuSession session;
 static uint8_t request[256], response[256];
 static unsigned request_size,response_size,sent;
@@ -29,6 +36,7 @@ static const u8 tx_decl[]={CHAR_PROP_READ|CHAR_PROP_NOTIFY,8,0,TELINK_SPP_DATA_C
 static const u8 ota_decl[]={CHAR_PROP_WRITE_WITHOUT_RSP|CHAR_PROP_WRITE|CHAR_PROP_NOTIFY|CHAR_PROP_READ,12,0,TELINK_SPP_DATA_OTA};
 
 bool update_active(void) {return ble_updating;}
+bool update_preparing(void) {return ota_stage!=OTA_IDLE;}
 static bool update_layout(void)
 {
     if (!protection_ready || blc_flash_capacity!=FLASH_SIZE_512K ||
@@ -75,20 +83,12 @@ static int ota_receive(void *packet)
     if (cmd==CMD_OTA_START || cmd==CMD_OTA_START_EXT) {
         unsigned expected=cmd==CMD_OTA_START?sizeof(ota_start_t):sizeof(ota_startExt_t);
         if ((unsigned)p->l2capLen!=expected+3) return 0;
-        if (!ble_updating) {
-            if (!device_prepare_ota()) return 0;
-            wired_pause_frame();
-            if (!device_save_soc() && (store_deferred ||
-                (store_available(SOC_DATA) && device.soc.initialized))) {
-                /* 普通升级要求正常快照。空窗不足时断开后准备备用槽。 */
-                retry_soc_after_disconnect=true; retry_soc_ms=0;
-                return 0;
-            }
-            /* SOC 区故障可保留上份快照，已经验证双路 MOS 关闭。 */
-            retry_soc_after_disconnect=false;
-        }
+        if (ble_updating || ota_stage!=OTA_IDLE) return 0;
+        memcpy(ota_start_request.bytes,p,__builtin_offsetof(rf_packet_att_write_t,value)+expected);
+        ota_stage=OTA_START_QUEUED;
+        return 0;
     }
-    return otaWrite(packet);
+    return ota_stage==OTA_IDLE ? otaWrite(packet) : 0;
 }
 #define A(n,perm,id,val) {n,perm,sizeof(id),sizeof(val),(u8 *)&id,(u8 *)&val}
 static const attribute_t attrs[]={
@@ -112,10 +112,73 @@ static void ota_result(int result)
 {
     if (result!=OTA_SUCCESS) {ble_updating=false; update_lock(true);}
 }
+static void ota_prepare_failed(uint8_t reason,bool retry_offline)
+{
+    ota_stage=OTA_IDLE;
+    device_release_ota();
+    ota_offline_retry=retry_offline;
+    ota_offline_started=false;
+    if (ota_ccc[0]&1) {
+        ota_result_t result={CMD_OTA_RESULT,reason,0};
+        blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,12,(u8 *)&result,sizeof(result));
+    }
+}
+
+static void ota_checkpoint_poll(uint32_t ms)
+{
+    bool connected=blc_ll_getCurrentState()==BLS_LINK_STATE_CONN;
+    if (ota_stage==OTA_START_QUEUED) {
+        if (!connected || !device_prepare_ota()) {
+            ota_prepare_failed(OTA_FLOW_ERR,false);
+            return;
+        }
+        wired_pause_frame();
+        ota_stage=OTA_SAVING;
+        ota_offline_retry=ota_soc_saved=false;
+        ota_prepare_ms=ms;
+        ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
+    }
+    bool starting=ota_stage==OTA_SAVING;
+    if (!starting) {
+        if (!ota_offline_retry || connected || ble_updating || device_busy()) return;
+        if (!ota_offline_started) {
+            ota_offline_started=true;
+            ota_prepare_ms=ms;
+            ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
+        }
+    }
+    if (ms-ota_prepare_ms>=(starting?OTA_PREPARE_MS:OTA_OFFLINE_SAVE_MS)) {
+        ota_prepare_failed(OTA_WRITE_FLASH_ERR,starting);
+        return;
+    }
+    if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
+    SaveStep result=device_checkpoint(&ota_soc_saved);
+    if (result==SAVE_MORE) return;
+    ota_attempt_ms=ms;
+    if (result==SAVE_WAIT) return;
+    if (result==SAVE_ERROR) {
+        ota_prepare_failed(OTA_WRITE_FLASH_ERR,false);
+        return;
+    }
+    ota_stage=OTA_IDLE;
+    ota_offline_retry=false;
+    if (starting) {
+        if (device_prepare_ota()) otaWrite(&ota_start_request.packet);
+        else ota_prepare_failed(OTA_FLOW_ERR,false);
+        device_release_ota();
+    }
+}
+
 static void disconnected(u8 event,u8 *data,int n)
 {
     (void)event; (void)data; (void)n;
     rtu_reset(&session); request_size=response_size=sent=0;
+    if (ota_stage!=OTA_IDLE) {
+        ota_stage=OTA_IDLE;
+        ota_offline_retry=true;
+        ota_offline_started=false;
+        device_release_ota();
+    }
     memset(ccc,0,2); memset(ota_ccc,0,2);
 }
 void product_radio_init(void)
@@ -157,7 +220,7 @@ void product_radio_init(void)
         random?OWN_ADDRESS_RANDOM:OWN_ADDRESS_PUBLIC,0,0,BLT_ENABLE_ADV_ALL,ADV_FP_NONE);
     rf_set_power_level_index(RF_POWER_P0dBm); bls_ll_setAdvEnable(BLC_ADV_ENABLE);
 }
-bool product_radio_request_pending(void) {return request_size!=0;}
+bool product_radio_request_pending(void) {return request_size!=0 || update_preparing();}
 
 bool product_radio_reply_pending(void)
 {
@@ -166,11 +229,7 @@ bool product_radio_reply_pending(void)
 
 void product_radio_poll(uint32_t ms)
 {
-    if (retry_soc_after_disconnect && !ble_updating &&
-        blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN && (!retry_soc_ms || ms-retry_soc_ms>=5000)) {
-        retry_soc_ms=ms;
-        if (device_save_soc()) retry_soc_after_disconnect=false;
-    }
+    ota_checkpoint_poll(ms);
     if (request_size) {
         unsigned size=rtu_channel(&session,request,request_size,response,ms);
         if (size==RTU_PENDING) return;

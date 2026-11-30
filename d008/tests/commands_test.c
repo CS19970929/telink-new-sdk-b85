@@ -33,8 +33,8 @@ WriteResult device_set_config(const Config *config) {device.config=*config;retur
 bool device_refresh_hw(void) {return false;}
 bool device_set_allowed(uint8_t allowed,uint32_t ms) {(void)allowed;(void)ms;return false;}
 uint16_t device_mos_status(void) {return 0;}
-unsigned store_events(void) {return 0;}
-bool store_event_at(unsigned index,uint16_t *event) {(void)index;(void)event;return false;}
+unsigned history_count(void) {return 0;}
+bool history_at(unsigned index,uint16_t *event) {(void)index;(void)event;return false;}
 
 static unsigned request(RtuSession *session,uint8_t *frame,unsigned bytes,uint8_t *reply,uint32_t ms)
 {

@@ -14,6 +14,7 @@ enum { LOG_PAYLOAD_BYTES=14 };
 StoreResult store_open_log(void);
 bool store_log_append(uint16_t event);
 bool store_log_clear(uint32_t update_id,uint32_t factory_id);
+uint32_t store_log_sequence(void);
 uint32_t store_log_update_id(void);
 uint32_t store_log_factory_id(void);
 bool store_log_degraded(void);

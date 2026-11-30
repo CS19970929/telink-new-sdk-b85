@@ -86,6 +86,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
         log_epoch=log_update=log_factory=0;
     }
     bool dirty=false, conflict=false;
+    uint32_t conflict_seq=0;
     for (unsigned sector=0;sector<2;++sector) {
         for (unsigned off=0;off<SECTOR;off+=stride[d]) {
             uint32_t address=base[d]+sector*SECTOR+off;
@@ -96,21 +97,19 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             if (blank(slot,stride[d])) continue;
             dirty=true; j->next[sector]=off+stride[d];
             if (!valid(d,slot,size)) continue;
+            uint32_t seq=get32(slot+8);
             if (assembly) {
                 Config candidate;
                 memcpy(&candidate,slot+12,sizeof(candidate));
                 if (candidate.cells!=assembly->cells || candidate.nmc!=assembly->nmc) {
+                    if (!conflict || (int32_t)(seq-conflict_seq)>0) conflict_seq=seq;
                     conflict=true;
                     continue;
                 }
                 Config final=candidate;
                 config_apply_updates(&final);
-                if (!config_valid(&final)) {
-                    if (config_valid(&candidate)) conflict=true;
-                    continue;
-                }
+                if (!config_valid(&final) && !config_valid(&candidate)) continue;
             }
-            uint32_t seq=get32(slot+8);
             if (d==EVENT_DATA) index_log(slot+12,seq,address);
             if (!j->latest || (int32_t)(seq-j->sequence)>0) {
                 j->latest=address; j->sequence=seq;
@@ -122,7 +121,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             }
         }
     }
-    if (conflict) return STORE_CONFLICT;
+    if (conflict && (!j->latest || (int32_t)(conflict_seq-j->sequence)>=0)) return STORE_CONFLICT;
     j->ready=true;
     return j->latest ? STORE_VALID : dirty ? STORE_BAD : STORE_BLANK;
 }
@@ -292,6 +291,7 @@ bool store_log_clear(uint32_t update_id,uint32_t factory_id)
                      factory_id>log_factory?factory_id:log_factory,0);
 }
 
+uint32_t store_log_sequence(void) {return journal[EVENT_DATA].sequence;}
 uint32_t store_log_update_id(void) {return log_update;}
 uint32_t store_log_factory_id(void) {return log_factory;}
 bool store_log_degraded(void) {return log_degraded;}

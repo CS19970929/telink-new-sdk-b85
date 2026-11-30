@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 bool update_active(void);
+bool update_preparing(void);
 void product_radio_init(void);
 void product_radio_poll(uint32_t ms);
 bool product_radio_reply_pending(void);

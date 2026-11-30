@@ -9,6 +9,7 @@ static bool updating;
 static unsigned mock_rtu_size, rtu_calls;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
 bool update_active(void) {return updating;}
+bool update_preparing(void) {return false;}
 unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint32_t ms)
 {
     (void)s; (void)p; (void)n; (void)out; (void)ms;

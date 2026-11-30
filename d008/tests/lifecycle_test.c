@@ -17,7 +17,7 @@ static unsigned setup_steps, shutdown_count, flash_writes;
 static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off;
-static bool wrote_config, write_before_setup;
+static bool wrote_config, write_before_setup, fail_verify_log;
 uint8_t device_address[6];
 
 bool nor_read(uint32_t at,void *data,unsigned n)
@@ -44,6 +44,10 @@ bool nor_write(uint32_t at,const void *data,unsigned n)
         if (setup_steps<3) write_before_setup=true;
     }
     for (unsigned i=0;i<n;++i) flash[at-0x40000+i]&=((const uint8_t *)data)[i];
+    if (fail_verify_log && at>=0x4c000 && n==1) {
+        fail_read_once=at;
+        fail_verify_log=false;
+    }
     if (fail_verify && at<0x42000 && n==1) {
         fail_read_once=at;
         fail_verify=false;
@@ -310,7 +314,8 @@ int main(int argc,char **argv)
     assert(device.configured && device.valid && drive==15 && !write_before_setup);
     assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
     uint16_t event=0;
-    assert(store_events()>=2 && store_event_at(store_events()-1,&event) && event==0x55ab);
+    assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
+    assert(history_count()>=2 && history_at(history_count()-2,&event) && event==0x0100);
 
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
 
@@ -345,15 +350,36 @@ int main(int argc,char **argv)
     assert(!device_prepare_ota());
     fail_off=false;
     run_for(6000);
-    assert(device_prepare_ota() && !drive);
+    unsigned pending=history_count();
+    for (unsigned i=0;i<100;++i) history_note(6+i%2,ms+i);
+    assert(history_count()==100 && store_events()==1);
     unsigned writes=flash_writes;
+    run_for(3000);
+    assert(flash_writes==writes && store_events()==1 && pending>=2);
+    assert(device_prepare_ota() && !drive);
+    bool soc_saved=false;
+    fail_verify_log=true;
+    assert(device_checkpoint(&soc_saved)==SAVE_MORE);
+    assert(device_checkpoint(&soc_saved)==SAVE_ERROR);
+    for (unsigned i=0;i<100;++i) {
+        SaveStep step=device_checkpoint(&soc_saved);
+        assert(step==(i<98?SAVE_MORE:SAVE_DONE));
+        if (step==SAVE_DONE) break;
+    }
+    assert(store_events()==100 && history_count()==100);
+    uint8_t frames[8]={1,3,0xc0,8,0,100,0,0}, reply[256];
+    RtuSession logs={0};
+    assert(exchange(&logs,frames,sizeof(frames),reply)==205 && reply[3]==7);
+    writes=flash_writes;
     busy_ota=true;
+    device_release_ota();
     run_for(2000);
     assert(!drive && flash_writes==writes && !device_request_shutdown(ms));
     busy_ota=false;
     run_for(400);
     assert(drive==15);
 
+    for (unsigned i=0;i<99;++i) history_note(6+i%2,ms+i);
     connected=true;
     assert(device_request_shutdown(ms));
     run_for(100);
@@ -364,6 +390,10 @@ int main(int argc,char **argv)
     run_for(900);
     assert(power_cut && shutdown_count==1 && !drive);
     assert(device.soc.state.percent==70);
-    puts("PASS lifecycle: AFE recovery, unknown commit, DVC retry, OTA and shutdown");
+    if (!save_fails) {
+        assert(store_events()==100 && store_event_at(0,&event) && (event>>8)==2);
+        assert(store_event_at(99,&event) && (event>>8)==6);
+    }
+    puts("PASS lifecycle: AFE recovery, unknown commit, full OTA and shutdown checkpoints");
     return 0;
 }
