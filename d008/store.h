@@ -1,7 +1,7 @@
 #pragma once
 #include "soc.h"
 typedef enum { CONFIG_DATA, SOC_DATA, EVENT_DATA, DOMAIN_COUNT } Domain;
-enum { CONFIG_FORMAT_VERSION=3, SOC_FORMAT_VERSION=2, LOG_FORMAT_VERSION=2 };
+enum { CONFIG_FORMAT_VERSION=3, SOC_FORMAT_VERSION=3, LOG_FORMAT_VERSION=2 };
 typedef enum { STORE_BAD, STORE_BLANK, STORE_VALID, STORE_CONFLICT, STORE_IO_ERROR } StoreResult;
 StoreResult store_open(Domain domain, void *latest, unsigned size);
 StoreResult store_open_config(Config *latest, const Config *assembly);

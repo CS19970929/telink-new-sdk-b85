@@ -446,6 +446,8 @@ WriteResult device_set_config(const Config *c)
         soc_init_pending=true;
         soc_attempts=0;
     }
+    if (device.config.full_mv!=c->full_mv || device.config.empty_mv!=c->empty_mv)
+        soc_reset_endpoint(&device.soc);
     device.config=*c;
     control_gap(&device.control);
     if (!hardware) return WRITE_DONE;
@@ -593,7 +595,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         !(d->control.latched & ~(1u<<SOC_LOW));
     if (rest && (!soc_resting || !previous_good || ms-last_good_ms>1000)) soc_rest_ms=ms;
     soc_resting=rest;
-    if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,d->soc.state.percent,ms);
+    if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
     uint32_t dt=sampled && previous_good ? ms-last_good_ms : 0;
     if (dt>1000) dt=0;
     previous_good=sampled;

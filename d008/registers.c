@@ -199,7 +199,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
             base.balance_on,base.balance_mv,base.balance_start_mv,base.balance_stop_mv};
         v=defaults[r-0x2e08];
     } else switch (r) {
-    case 0x1005: v=report(52); break;
+    case 0x1005: v=soc_percent(&device.soc,c); break;
     case 0x2318: v=c->capacity_dah; break;
     case 0x2319: v=report(57); break;
     case 0x2e00: v=0xd008; break;

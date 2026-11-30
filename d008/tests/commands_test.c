@@ -24,7 +24,7 @@ WriteResult device_set_soc(unsigned percent,uint32_t ms)
 {
     (void)ms;
     ++soc_attempts;
-    if (soc_result==WRITE_DONE) device.soc.state.percent=percent;
+    if (soc_result==WRITE_DONE) soc_manual(&device.soc,&device.config,percent,ms);
     return soc_result;
 }
 WriteResult device_set_cycle(unsigned cycles) {(void)cycles;return WRITE_FAILED;}
@@ -102,7 +102,7 @@ int main(void)
     uint8_t set[]={1,6,0x10,5,0,37,0,0};
     uint8_t read[]={1,3,0x10,5,0,1,0,0};
     uint8_t set_group[]={1,16,0x10,5,0,1,2,0,100,0,0};
-    device.soc.state.percent=60;
+    soc_manual(&device.soc,&device.config,60,0);
     soc_result=WRITE_DEFERRED;
     uint32_t start=UINT32_MAX-5;
     assert(request(&session,set,6,reply,start)==RTU_PENDING && soc_attempts==1);
