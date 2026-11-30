@@ -48,29 +48,33 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     } else p->load_seen = false;
     bool released = p->load_seen && ms-p->load_since >= LOAD_RELEASE_MS;
     bool current_fresh = current_qualified && s->current_fresh;
+    /* Control 在目标上可能未按半字对齐，先更新栈上的保护位再按成员写回。 */
+    uint16_t flags[3] = {p->alarm[0], p->alarm[1], p->latched};
     for (unsigned i = 0; i < SOC_LOW; ++i) {
         const Limit *limits = &c->sw[i];
         bool low=limit_low(i);
         const uint16_t threshold[]={limits->alarm1,limits->alarm2,limits->trip};
         const unsigned bit=BIT_OF(i);
         for (unsigned level=0;level<3;++level) {
-            uint16_t *flags=level<2?&p->alarm[level]:&p->latched;
             bool trip=low?value[i]<=threshold[level]:value[i]>=threshold[level];
             if (trip) {
                 if (!(p->pending[level]&bit)) {
                     p->pending[level]|=bit;
                     p->since[i][level]=ms;
                 }
-                if (ms-p->since[i][level]>=limits->delay_ms) *flags|=bit;
+                if (ms-p->since[i][level]>=limits->delay_ms) flags[level]|=bit;
             } else {
                 p->pending[level]&=~bit;
                 bool recover=low?value[i]>=limits->release:value[i]<=limits->release;
                 if (i==CHARGE_OC) recover &= current_fresh && reverse_discharge;
                 if (i==DISCHARGE_OC) recover &= current_fresh && (released || reverse_charge);
-                if (level<2 || recover) *flags&=~bit;
+                if (level<2 || recover) flags[level]&=~bit;
             }
         }
     }
+    p->alarm[0] = flags[0];
+    p->alarm[1] = flags[1];
+    p->latched = flags[2];
     const uint8_t voltage_flags[]={COV,CUV};
     const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
     const uint16_t recover_ms[]={c->hw_ov_release_ms,c->hw_uv_release_ms};
@@ -136,12 +140,12 @@ void control_soc(Control *p,const Config *c,unsigned percent,uint32_t ms)
     const Limit *l=&c->sw[SOC_LOW];
     const uint16_t trip[]={l->alarm1,l->alarm2,l->trip};
     const unsigned bit=BIT_OF(SOC_LOW);
+    uint16_t flags[3] = {p->alarm[0], p->alarm[1], p->latched};
     for (unsigned level=0;level<3;++level) {
-        uint16_t *flags=level<2?&p->alarm[level]:&p->latched;
-        bool active=(*flags&bit)!=0;
+        bool active=(flags[level]&bit)!=0;
         unsigned release=l->release>trip[level]?l->release:trip[level]+1u;
         if (release>100) release=100;
-        if (!trip[level]) *flags&=~bit;
+        if (!trip[level]) flags[level]&=~bit;
         bool change=trip[level] && (active?percent>=release:percent<=trip[level]);
         if (!change) p->pending[level]&=~bit;
         else {
@@ -150,9 +154,12 @@ void control_soc(Control *p,const Config *c,unsigned percent,uint32_t ms)
                 p->since[SOC_LOW][level]=ms;
             }
             if (ms-p->since[SOC_LOW][level]>=l->delay_ms) {
-                *flags^=bit;
+                flags[level]^=bit;
                 p->pending[level]&=~bit;
             }
         }
     }
+    p->alarm[0] = flags[0];
+    p->alarm[1] = flags[1];
+    p->latched = flags[2];
 }
