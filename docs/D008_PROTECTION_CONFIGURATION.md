@@ -1,4 +1,6 @@
-# D008 源码保护参数配置
+# 旧 D008 源码保护参数配置
+
+此页适用于旧 `bms/` 目标。独立固件的默认值在 [d008/product.c](../d008/product.c)，读写与台架验收见 [产品替换验证](D008_REPLACEMENT.md)。
 
 自 2026-10-13 起，D008 的保护默认值统一在 [d008_protection_config.h](../bms/products/d008/d008_protection_config.h) 编辑。2026-10-14 已按保护项连续排列，并加入 SOC/OCV、容量和业务默认；D011/D013/D014 也各有专用配置文件，当前操作见 [四产品参数与类型切换](BATTERY_TYPE_SWITCH.md)。
 

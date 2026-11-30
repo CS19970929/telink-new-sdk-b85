@@ -8,6 +8,7 @@ static const uint8_t format[] = {CONFIG_FORMAT_VERSION,SOC_FORMAT_VERSION,LOG_FO
 typedef struct {
     uint32_t sequence, latest, pending;
     uint16_t next[2], bytes;
+    uint8_t trusted_sectors;
     bool ready;
 } Journal;
 static Journal journal[DOMAIN_COUNT];
@@ -110,6 +111,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
                 config_apply_updates(&final);
                 if (!config_valid(&final) && !config_valid(&candidate)) continue;
             }
+            j->trusted_sectors|=1u<<sector;
             if (d==EVENT_DATA) index_log(slot+12,seq,address);
             if (!j->latest || (int32_t)(seq-j->sequence)>0) {
                 j->latest=address; j->sequence=seq;
@@ -166,6 +168,7 @@ static bool commit_body(Domain d,uint8_t *slot,uint8_t *verify)
         return false;
     }
     j->pending=0; j->latest=address; ++j->sequence;
+    j->trusted_sectors|=1u<<(address>=base[d]+SECTOR);
     if (d==EVENT_DATA) {
         index_log(slot+12,j->sequence,address);
         log_update=get32(slot+16); log_factory=get32(slot+20);
@@ -183,6 +186,7 @@ static bool recycle_sector(Journal *j,unsigned sector,uint32_t address)
     if (!inspect_sector(address,&empty)) {j->ready=false;return false;}
     if (!empty) {j->ready=false;return false;}
     j->next[sector]=0;
+    j->trusted_sectors&=~(1u<<sector);
     if (j->pending>=address && j->pending-address<SECTOR) j->pending=0;
     return true;
 }
@@ -192,10 +196,12 @@ bool store_prepare_space(Domain d)
     store_deferred=false;
     if (d!=CONFIG_DATA && d!=SOC_DATA) return false;
     Journal *j=&journal[d];
-    if (!j->ready || j->next[0]<SECTOR || j->next[1]<SECTOR || !j->latest) return true;
-    /* 两个区用满后，保留最后有效记录，空闲时提前周转旧扇区。 */
+    if (!j->ready || !j->latest) return true;
     unsigned spare=j->latest<base[d]+SECTOR;
-    return recycle_sector(j,spare,base[d]+spare*SECTOR);
+    bool full=j->next[0]>=SECTOR && j->next[1]>=SECTOR;
+    bool obsolete=d==CONFIG_DATA && j->next[spare] && !(j->trusted_sectors&(1u<<spare));
+    /* 空闲时轮转满区，或回收升级后仅含旧格式的备用 CONFIG 扇区。 */
+    return (!full && !obsolete) || recycle_sector(j,spare,base[d]+spare*SECTOR);
 }
 
 bool store_append(Domain d,const void *data,unsigned size)

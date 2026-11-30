@@ -19,7 +19,7 @@ static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
 static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
-static bool connected, terminate, power_cut, fail_off;
+static bool connected, terminate, power_cut, fail_off, fail_drive_once;
 static bool wrote_config, write_before_setup, fail_verify_log;
 uint8_t device_address[6];
 
@@ -119,6 +119,7 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
     if (reg==0x51) {
         if (value) assert(device.configured && !(device.config.factory_generation&1u) && !busy_ota);
         drive=value;
+        if (value && fail_drive_once) {fail_drive_once=false;return false;}
     }
     chip[reg]=(chip[reg]&~mask)|(value&mask);
     ++setup_steps;
@@ -244,7 +245,7 @@ static void protection_test(void)
         assert(exchange(&session,read_group,sizeof(read_group),response)==15);
         assert(!memcmp(block+7,response+3,10));
     }
-    assert(flash_writes>writes && !defer_erases);
+    assert(flash_writes>writes);
     Config saved;
     assert(store_open_config(&saved,&device.config)==STORE_VALID);
     assert(saved.sw[OV].delay_ms==1020 && saved.sw[SOC_LOW].alarm1==21);
@@ -259,9 +260,9 @@ static void protection_test(void)
     write_hw[7+2*4+1]--; /* COV 恢复与 SW 保持独立。 */
     write_hw[7+2*11+1]=105; /* AFE 档位实际为 104 ms。 */
     assert(exchange(&session,write_hw,sizeof(write_hw),response)==RTU_PENDING);
-    assert(!drive && !device.hw_applied);
+    assert(!drive && device.hw_applied && device.config.hw_ov_release_mv==3550);
     assert(wait_reply(&session,write_hw,sizeof(write_hw),response)==8);
-    assert(device.hw_applied && device.config.hw_ov_release_mv==3549);
+    assert(device.hw_applied && device.config.hw_ov_release_mv==3549 && !defer_erases);
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && !memcmp(response+3,write_hw+7,70));
     read_hw[3]=0x40;
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[4+2*11]==104);
@@ -396,8 +397,33 @@ static void sleep_test(const char *name)
     printf("PASS %s: continuous timing and verified shutdown\n",name);
 }
 
+static void deployment_updates_test(void)
+{
+    memset(flash,255,sizeof(flash));
+    Config c, unused;
+    config_defaults(&c,16,false);
+    assert(store_open_config(&unused,&c)==STORE_BLANK && store_append(CONFIG_DATA,&c,sizeof(c)));
+    Soc prior={0};
+    soc_manual(&prior,&c,76,0);
+    soc_set_cycles(&prior,&c,3);
+    SocSnapshot saved=soc_snapshot(&prior,&c);
+    assert(store_open(SOC_DATA,NULL,sizeof(saved))==STORE_BLANK && store_append(SOC_DATA,&saved,sizeof(saved)));
+    assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
+    powered=true;
+    device_init();
+    run_for(6000);
+    assert(drive==15 && device.soc.state.percent==37 && soc_cycles(&device.soc,&c)==42);
+    assert(!store_events() && store_log_update_id()==13);
+    assert(device_set_soc(78,ms)==WRITE_DONE && device_set_cycle(14)==WRITE_DONE);
+    run_for(10000);
+    assert(device.soc.state.percent==78 && soc_cycles(&device.soc,&c)==14);
+    assert(store_open(SOC_DATA,&saved,sizeof(saved))==STORE_VALID && saved.soc_id==11 && saved.cycle_id==12);
+    puts("PASS lifecycle updates: SOC, cycle and log receipts persist and preserve customer edits");
+}
+
 int main(int argc,char **argv)
 {
+    if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
@@ -433,6 +459,16 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
+        busy_ota=true;
+        samples_for(200);
+        assert(!drive);
+        busy_ota=false;
+        fail_drive_once=true;
+        samples_for(200);
+        assert(!drive && !device.valid && device.afe_fault);
+        run_for(6000);
+        assert(drive==15 && device.valid);
+
         chip[0x77]=0xc0; /* 正常工作的 AFE 中途掉电，MCU 的缓存仍在。 */
         samples_for(200);
         assert(!drive && !device.valid && !device.hw_applied);
@@ -463,11 +499,12 @@ int main(int argc,char **argv)
 
     Config c=device.config;
     c.capacity_dah=300;
+    device.soc.state.remaining_uas+=1000000;
     fail_verify=true;
     assert(device_set_config(&c)==WRITE_FAILED && !device.configured && !drive);
     run_for(6500);
     assert(device.configured && device.valid && drive==15 && device.config.capacity_dah==300);
-    assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75600000000LL);
+    assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75601500000LL);
 
     c=device.config;
     c.hw_sc_a10=5600;

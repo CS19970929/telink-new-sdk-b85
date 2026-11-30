@@ -6,8 +6,19 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = {"meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"], "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"], "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"], "policy": ["product"], "lifecycle": ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"], "storage": ["store", "product"], "history": ["history"],
-         "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": []}
+LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"]
+CASES = {
+    "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
+    "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"],
+    "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
+    "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
+    "storage": ["store", "product"], "history": ["history"],
+    "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
+}
+LIFECYCLE_SCENARIOS = (
+    (), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
+    ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
+)
 
 def main():
     compiler = os.environ.get("HOST_CC") or shutil.which("cc") or shutil.which("gcc")
@@ -17,16 +28,21 @@ def main():
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="d008-host-") as out:
         for name, units in CASES.items():
-            case = "lishen" if name.startswith("lishen") else name
+            case = {"lishen_extended": "lishen", "lifecycle_updates": "lifecycle"}.get(name, name)
             exe = Path(out) / (name + (".exe" if os.name == "nt" else ""))
             sdk_mock = ["-I", str(ROOT / "tests" / "dvc_sdk")] if name == "dvc_bus" else []
-            if name == "lifecycle":
+            if case == "lifecycle":
                 sdk_mock = ["-I", str(ROOT / "tests" / "lifecycle_sdk")]
             identity = ["-DD008_BUILD_ID=0x1234abcdu", "-DD008_BUILD_DIRTY=1"] if name == "commands" else []
             policy = ["-DD008_CONFIG_UPDATES=D008_UPDATE(UPDATE_CAPACITY,1,capacity_dah,uint16_t,300),"
                       "D008_UPDATE(UPDATE_HW_SC,2,hw_sc_a10,uint16_t,5200),"
-                      "D008_UPDATE(UPDATE_SW_OV,1,sw[OV].trip,uint16_t,3650),"] if name == "policy" else []
-            if name=="radio":
+                      "D008_UPDATE(UPDATE_SW_OV,1,sw[OV].trip,uint16_t,3650),"
+                      "D008_UPDATE(UPDATE_SLEEP,3,sleep_low_minutes,uint16_t,90),"
+                      "D008_UPDATE(UPDATE_ENDPOINTS,4,full_mv,uint16_t,3520,2630),"] if name == "policy" else []
+            if name == "lifecycle_updates":
+                policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
+                          "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42", "-DD008_LOG_CLEAR_ID=13"]
+            if name == "radio":
                 sdk_mock=["-Wno-missing-field-initializers"]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,
                             "-DD008_LISHEN_EXTENDED=" + str(int(name == "lishen_extended")),
@@ -34,8 +50,9 @@ def main():
                             str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
                            cwd=out, env=env, check=True)
-            scenarios = ((), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
-                         ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",)) if name == "lifecycle" else ((),)
+            scenarios = LIFECYCLE_SCENARIOS if name == "lifecycle" else ((),)
+            if name == "lifecycle_updates":
+                scenarios = (("updates",),)
             for args in scenarios:
                 subprocess.run([str(exe), *args], cwd=out, env=env, check=True)
 

@@ -60,17 +60,20 @@ static void restore_soc(void)
 static void restore_runtime_storage(void)
 {
     Device *d=&device;
-    if (d->configured) restore_soc();
+    if (d->configured && !d->soc.initialized) restore_soc();
     StoreResult log=store_open_log();
-    d->storage_fault|=!d->configured || !store_available(SOC_DATA) || log==STORE_IO_ERROR;
+    d->storage_fault|=(d->configured && !store_available(SOC_DATA)) || log==STORE_IO_ERROR;
     if (d->configured && !boot_logged) {history_note(1,0);boot_logged=true;}
 }
 
 static void load_config(void)
 {
+    unsigned previous_capacity=device.config.capacity_dah;
+    unsigned previous_full=device.config.full_mv, previous_empty=device.config.empty_mv;
     Config assembly;
     config_defaults(&assembly,D008_CELLS,D008_NMC);
     StoreResult state=store_open_config(&device.config,&assembly);
+    if (state==STORE_IO_ERROR || state==STORE_CONFLICT) device.storage_fault=true;
     if (state!=STORE_VALID) device.config=assembly;
     Config updated=device.config;
     bool changed=config_apply_updates(&updated);
@@ -78,6 +81,14 @@ static void load_config(void)
     else if (changed) {
         changed=false;
         device.storage_fault=true;
+    }
+    if (device.soc.initialized) {
+        if (previous_capacity!=device.config.capacity_dah) {
+            soc_resize(&device.soc,previous_capacity,device.config.capacity_dah);
+            soc_init_pending=true;
+        }
+        if (previous_full!=device.config.full_mv || previous_empty!=device.config.empty_mv)
+            soc_reset_endpoint(&device.soc);
     }
     device.configured=state==STORE_VALID && !changed;
     init_storage_pending=(state==STORE_VALID && changed) ||
@@ -141,7 +152,7 @@ WriteResult device_set_soc(unsigned percent,uint32_t ms)
 
 WriteResult device_set_cycle(unsigned cycles)
 {
-    if (cycles>=UINT16_MAX || factory_pending() || !device.valid || mode!=SAMPLING ||
+    if (cycles>=UINT16_MAX || factory_pending() || !device.configured || mode>=SHUTDOWN_SAVE ||
         command_shutdown_pending || ota_holding || update_active()) return WRITE_FAILED;
     Soc candidate=device.soc;
     soc_set_cycles(&candidate,&device.config,cycles);
@@ -591,9 +602,9 @@ void device_measure(uint32_t tick,uint32_t ms)
                     control_acknowledged(&d->control,out.ack,remaining);
                     d->sample.alarms=remaining;
                 }
-                if (result==AFE_OK && (changing || out.ack) && !afe_read_fets(&d->sample.fet)) result=AFE_ERROR;
+                if (result==AFE_OK && (changing || out.ack) && !afe_read_fets(&d->sample.fet)) result=AFE_UNSAFE;
                 unsigned forced_off=(!(out.drive&2u)?CHARGE:0) | (!(out.drive&8u)?DISCHARGE:0);
-                if ((result==AFE_ERROR && closing) ||
+                if (!output_ok || (result==AFE_ERROR && closing) ||
                     (result==AFE_OK && (d->sample.fet&forced_off))) result=AFE_UNSAFE;
             }
             if (result==AFE_OK && sampled) {d->afe_fault=false; failing=false;}

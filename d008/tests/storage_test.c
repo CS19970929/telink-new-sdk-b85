@@ -134,7 +134,17 @@ static void independent_initialization(void)
     assert(store_append(CONFIG_DATA,&wrong,sizeof(wrong)));
     assert(store_open_config(&readback,&defaults)==STORE_CONFLICT);
     assert(!store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
-    puts("NOR: independent old format take-over, power cuts, invalid fallback, read failure and assembly gate");
+
+    memcpy(flash,baseline,sizeof(flash));
+    assert(store_open_config(&readback,&defaults)==STORE_BAD);
+    assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
+    assert(store_prepare_space(CONFIG_DATA));
+    unsigned spare=flash[511]==0x3c ? 4096 : 0;
+    for (unsigned i=spare;i<spare+4096;++i) assert(flash[i]==255);
+    assert(store_open_config(&readback,&defaults)==STORE_VALID);
+    assert(!memcmp(&defaults,&readback,sizeof(defaults)));
+    assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
+    puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly gate");
 }
 
 static void deferred_commit(void)
