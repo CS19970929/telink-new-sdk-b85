@@ -65,12 +65,28 @@ int main(void)
         wired_irq(); wired_poll(3760);
     }
     assert(uart_mode && wired_busy());
-    rx.size=8; rx_ready=true; mock_rtu_size=RTU_PENDING;
+    const uint8_t reads[]={1,3,0x21,0,0,65,0,0,1,6,0x21,4,0,100,0,0};
+    memcpy(rx.data,reads,4); rx.size=4; rx_ready=true;
     wired_poll(3760);
-    assert(rx_ready && rx.size==8 && rtu_calls==1);
-    mock_rtu_size=8; wired_poll(3760);
-    assert(!rx_ready && rx.size==0 && rtu_calls==2 && tx.size==8);
-    wired_poll(13760); assert(!uart_mode && !wired_busy());
+    assert(!rx_ready && uart_size==4 && !rtu_calls);
+    memcpy(rx.data,reads+4,12); rx.size=12; rx_ready=true;
+    mock_rtu_size=RTU_PENDING;
+    wired_poll(3762);
+    assert(!rx_ready && uart_size==16 && uart_waiting && rtu_calls==1);
+    mock_rtu_size=8; wired_poll(3763);
+    assert(!uart_waiting && uart_size==8 && rtu_calls==2 && tx.size==8);
+    wired_poll(3764);
+    assert(!uart_size && rtu_calls==3);
+    rx.size=260; rx_ready=true;
+    wired_poll(3765);
+    assert(!rx_ready && !uart_size && rtu_calls==3);
+    memcpy(rx.data,reads,4); rx.size=4; rx_ready=true;
+    wired_poll(3766); wired_poll(3771);
+    assert(!uart_size && rtu_calls==3);
+    memcpy(rx.data,reads,8); rx.size=8; rx_ready=true;
+    wired_poll(3772);
+    assert(rtu_calls==4 && tx.size==8);
+    wired_poll(13772); assert(!uart_mode && !wired_busy());
     pin_rx=1; device.valid=true;
     wired_poll(14000); simulated_tick+=16000000;
     wired_poll(15000); assert(wired_transmitting());
@@ -80,5 +96,5 @@ int main(void)
     updating=false; wired_poll(17001); simulated_tick+=16000000;
     wired_poll(18001); assert(wired_transmitting());
     assert(ticks==1516);
-    puts("Lishen: 1516 output levels, 1379 ms spacing, wrap, Suspend pad polarity, UART handover OK");
+    puts("Lishen: 1516 output levels, 1379 ms spacing, wrap, Suspend pad polarity, UART handover, fragmented and adjacent frames OK");
 }

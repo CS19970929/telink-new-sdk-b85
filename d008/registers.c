@@ -225,8 +225,8 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     /* 旧客户端批量读的保留字。 */
     case 0x2e20: case 0x2e21: case 0x2e22: break;
     case 0x2e2c: v=device.valid; break;
-    case 0x2e2d: v=device.soc.meter.last_tick; break;
-    case 0x2e2e: v=device.soc.meter.last_tick>>16; break;
+    case 0x2e2d: v=device.sample_tick_32k; break;
+    case 0x2e2e: v=device.sample_tick_32k>>16; break;
     case 0x2e70: v=c->balance_on; break;
     case 0x2e71: v=c->balance_mv; break;
     case 0x2e72: v=c->balance_start_mv; break;
@@ -252,6 +252,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
 {
     Config c=device.config;
     unsigned v=word(p);
+    bool commit_sn=false;
     if (r==0x1005) {
         if (n!=1 || v>100) return 3;
         return write_status(device_set_soc(v,ms));
@@ -265,7 +266,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     if (r==0x2e10) {
         if (n!=1 || !s->token) return 2;
         if ((v<RESET_SW || v>RESET_LOG) && v!=RESET_FACTORY) return 3;
-        return device_restore(v,ms)?0:4;
+        return write_status(device_restore(v,ms));
     }
     if (r==0x2319) {
         if (n!=1 || v==UINT16_MAX) return 3;
@@ -290,7 +291,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
             s->sn_mask=0; s->sn_ms=ms; s->staging_sn=true; return 0;
         }
         if (!s->staging_sn || v!=s->sn_generation || s->sn_mask!=65535 || ms-s->sn_ms>60000) return 3;
-        memcpy(c.sn,s->sn,sizeof(c.sn)); s->staging_sn=false;
+        memcpy(c.sn,s->sn,sizeof(c.sn)); commit_sn=true;
     } else if (r>=0x2e50 && r<=0x2e5f) {
         if (!s->token) return 2;
         if (!s->staging_sn || ms-s->sn_ms>60000 || n>4 || r+n>0x2e60) return 3;
@@ -307,5 +308,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
             else {if (v>6553) return 3; c.sw[i].delay_ms=v*10;}
         }
     } else return 2;
-    return !config_valid(&c)?3:write_status(device_set_config(&c));
+    unsigned result=!config_valid(&c)?3:write_status(device_set_config(&c));
+    if (commit_sn && result!=RTU_PENDING) s->staging_sn=false;
+    return result;
 }

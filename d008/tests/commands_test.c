@@ -28,7 +28,7 @@ WriteResult device_set_soc(unsigned percent,uint32_t ms)
     return soc_result;
 }
 WriteResult device_set_cycle(unsigned cycles) {(void)cycles;return WRITE_FAILED;}
-bool device_restore(unsigned group,uint32_t ms) {(void)group;(void)ms;return false;}
+WriteResult device_restore(unsigned group,uint32_t ms) {(void)group;(void)ms;return WRITE_FAILED;}
 WriteResult device_set_config(const Config *config) {device.config=*config;return WRITE_DONE;}
 bool device_refresh_hw(void) {return false;}
 bool device_set_allowed(uint8_t allowed,uint32_t ms) {(void)allowed;(void)ms;return false;}

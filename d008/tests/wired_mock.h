@@ -35,5 +35,7 @@ static uint32_t simulated_tick;
 #define irq_set_mask(mask) ((void)0)
 #define dma_chn_irq_status_get() 0
 #define bls_pm_setWakeupSource(source) ((void)0)
+#define uart_is_parity_error() 0
+#define uart_clear_parity_error() ((void)0)
 #define uart_tx_is_busy() 0
 #define uart_send_dma(packet) ((void)0)

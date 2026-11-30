@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {"meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"], "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"], "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"], "policy": ["product"], "lifecycle": ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"], "storage": ["store", "product"], "history": ["history"],
-         "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"]}
+         "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": []}
 
 def main():
     compiler = os.environ.get("HOST_CC") or shutil.which("cc") or shutil.which("gcc")
@@ -26,6 +26,8 @@ def main():
             policy = ["-DD008_CONFIG_UPDATES=D008_UPDATE(UPDATE_CAPACITY,1,capacity_dah,uint16_t,300),"
                       "D008_UPDATE(UPDATE_HW_SC,2,hw_sc_a10,uint16_t,5200),"
                       "D008_UPDATE(UPDATE_SW_OV,1,sw[OV].trip,uint16_t,3650),"] if name == "policy" else []
+            if name=="radio":
+                sdk_mock=["-Wno-missing-field-initializers"]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,
                             "-DD008_LISHEN_EXTENDED=" + str(int(name == "lishen_extended")),
                             "-DD008_CELLS=16", "-DD008_NMC=0", "-I", str(ROOT),

@@ -1,8 +1,12 @@
+#ifdef D008_RADIO_HOST
+#include "tests/radio_mock.h"
+#else
 #include "tl_common.h"
 #include "drivers.h"
 #include "stack/ble/ble.h"
 #include "vendor/common/ble_flash.h"
 #include "vendor/common/flash_prot.h"
+#endif
 #include "registers.h"
 #include "link.h"
 
@@ -10,7 +14,7 @@ uint8_t device_address[6];
 /* Classic 自动 OTA 在 MTU >= 71 时使用 Extend64。当前 SDK 对该客户端首包返回
  * SEQ_ERR。65 可承载普通参数组，DVC 整组使用现有 0x42 分片事务。 */
 enum { D008_ATT_MTU=65 };
-static uint16_t lock_command;
+static uint16_t lock_command, normal_interval, normal_latency, normal_timeout;
 static bool ble_updating, protection_ready, ota_offline_retry;
 enum { OTA_IDLE, OTA_START_QUEUED, OTA_SAVING } ota_stage;
 enum { OTA_PREPARE_MS=400, OTA_OFFLINE_SAVE_MS=1800, OTA_SAVE_RETRY_MS=5 };
@@ -68,7 +72,7 @@ static void stack_flash(u8 event,u32 start,u32 end)
 static int receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (p->l2capLen>3 && p->l2capLen<=sizeof(request)+3 && !request_size && !response_size) {
+    if (p->l2capLen>3 && p->l2capLen<=D008_ATT_MTU && !request_size && !response_size) {
         unsigned n=p->l2capLen-3;
         memcpy(request,&p->value,n); request_size=n;
     }
@@ -77,7 +81,7 @@ static int receive(void *packet)
 static int ota_receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (!update_layout() || p->l2capLen<5) return 0;
+    if (device_powering_down() || !update_layout() || p->l2capLen<5) return 0;
     const u8 *v=(const u8 *)&p->value;
     unsigned cmd=v[0]|((unsigned)v[1]<<8);
     if (cmd==CMD_OTA_START || cmd==CMD_OTA_START_EXT) {
@@ -104,13 +108,23 @@ static const attribute_t attrs[]={
 };
 static void ota_start(void)
 {
+    normal_interval=bls_ll_getConnectionInterval();
+    normal_latency=bls_ll_getConnectionLatency();
+    normal_timeout=bls_ll_getConnectionTimeout();
     ble_updating=true;
     bls_pm_setManualLatency(0);
     bls_l2cap_requestConnParamUpdate(8,12,0,400);
 }
 static void ota_result(int result)
 {
-    if (result!=OTA_SUCCESS) {ble_updating=false; update_lock(true);}
+    if (result==OTA_SUCCESS) return;
+    ble_updating=false;
+    update_lock(true);
+    if (blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
+        bls_pm_setManualLatency(normal_latency);
+        if (normal_interval && normal_timeout)
+            bls_l2cap_requestConnParamUpdate(normal_interval,normal_interval,normal_latency,normal_timeout);
+    }
 }
 static void ota_prepare_failed(uint8_t reason,bool retry_offline)
 {
@@ -118,7 +132,7 @@ static void ota_prepare_failed(uint8_t reason,bool retry_offline)
     device_release_ota();
     ota_offline_retry=retry_offline;
     ota_offline_started=false;
-    if (ota_ccc[0]&1) {
+    if ((ota_ccc[0]&1) && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         ota_result_t result={CMD_OTA_RESULT,reason,0};
         blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,12,(u8 *)&result,sizeof(result));
     }
@@ -173,6 +187,10 @@ static void disconnected(u8 event,u8 *data,int n)
 {
     (void)event; (void)data; (void)n;
     rtu_reset(&session); request_size=response_size=sent=0;
+    if (ble_updating) {
+        ble_updating=false;
+        update_lock(true);
+    }
     if (ota_stage!=OTA_IDLE) {
         ota_stage=OTA_IDLE;
         ota_offline_retry=true;

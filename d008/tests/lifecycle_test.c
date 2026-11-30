@@ -125,6 +125,7 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
     return true;
 }
 
+uint32_t pm_get_32k_tick(void) {return ms*32u;}
 void gpio_write(unsigned pin,unsigned value) {if (pin==GPIO_PC4 && !value) power_cut=true;}
 unsigned gpio_read(unsigned pin) {(void)pin;return 0;}
 void start_reboot(void) {assert(0);}
@@ -204,6 +205,9 @@ static void protection_test(void)
     RtuSession session={0};
     uint8_t response[256], read_all[]={1,3,0x21,0,0,65,0,0};
     assert(exchange(&session,read_all,sizeof(read_all),response)==135);
+    uint16_t words[2];
+    assert(register_read(&session,0x2e2d,&words[0]) && register_read(&session,0x2e2e,&words[1]));
+    assert((words[0]|((uint32_t)words[1]<<16))==ms*32u);
     for (unsigned i=0;i<LIMIT_COUNT;++i)
         for (unsigned j=0;j<2;++j)
             assert(response[3+10*i+2*j] || response[4+10*i+2*j]);
@@ -288,6 +292,19 @@ static void protection_test(void)
     assert(device.hw_applied && drive==15);
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && chip[0x63]==34);
     assert(!device.hw_error && response[3+2*23]==1 && response[4+2*23]==9);
+
+    uint8_t open_sn[]={1,6,0x2e,0x40,0,0,0,0};
+    assert(exchange(&session,open_sn,sizeof(open_sn),response)==8);
+    for (unsigned i=0;i<16;i+=4) {
+        uint8_t sn[]={1,16,0x2e,0x50+i,0,4,8,'D','0','0','8',0,0,0,0,0,0};
+        assert(exchange(&session,sn,sizeof(sn),response)==8);
+    }
+    open_sn[4]=session.sn_generation>>8;
+    open_sn[5]=session.sn_generation;
+    defer_programs=2;
+    assert(exchange(&session,open_sn,sizeof(open_sn),response)==RTU_PENDING && session.staging_sn);
+    assert(wait_reply(&session,open_sn,sizeof(open_sn),response)==8 && !session.staging_sn);
+    assert(!memcmp(device.config.sn,"D008",4));
 
     chip[0x63]^=1; /* 芯片实际内容偏离时不能继续报告数学量化值。 */
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]==255);
@@ -435,7 +452,7 @@ int main(int argc,char **argv)
     }
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
-        assert(device_restore(RESET_FACTORY,ms));
+        assert(device_restore(RESET_FACTORY,ms)==WRITE_DONE);
         assert(device.config.factory_generation==11 && !drive);
         run_for(1000);
         assert(device.config.factory_generation==12 && drive==15);

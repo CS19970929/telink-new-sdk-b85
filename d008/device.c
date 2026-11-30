@@ -250,6 +250,11 @@ bool device_refresh_hw(void)
     return false;
 }
 
+bool device_powering_down(void)
+{
+    return mode>=SHUTDOWN_SAVE;
+}
+
 bool device_busy(void)
 {
     return command_shutdown_pending || config_holding || ota_holding ||
@@ -466,28 +471,35 @@ WriteResult device_set_config(const Config *c)
     return WRITE_DONE;
 }
 
-bool device_restore(unsigned group,uint32_t ms)
+WriteResult device_restore(unsigned group,uint32_t ms)
 {
-    if (device_busy() || factory_pending() || update_active() || !device.configured || !device.valid) return false;
+    if (factory_pending() || command_shutdown_pending || ota_holding || update_active() ||
+        !device.configured || mode>=SHUTDOWN_SAVE) return WRITE_FAILED;
+    if (mode!=SAMPLING || !device.valid)
+        return device.hw_error==4 ? WRITE_FAILED : WRITE_DEFERRED;
     if (group==RESET_SOC) {
-        if (!soc_resting || ms-soc_rest_ms<5000) return false;
-        return device_set_soc(soc_estimate(&device.config,&device.sample),ms)==WRITE_DONE;
+        if (!soc_resting || ms-soc_rest_ms<5000) return WRITE_FAILED;
+        return device_set_soc(soc_estimate(&device.config,&device.sample),ms);
     }
-    if (group==RESET_CYCLE) return device_set_cycle(0)==WRITE_DONE;
-    if (group==RESET_LOG) return history_clear(0,0);
+    if (group==RESET_CYCLE) return device_set_cycle(0);
+    if (group==RESET_LOG) {
+        store_deferred=false;
+        if (history_clear(0,0)) return WRITE_DONE;
+        return store_deferred ? WRITE_DEFERRED : WRITE_FAILED;
+    }
     Config c=device.config, defaults;
     config_defaults(&defaults,c.cells,c.nmc);
     if (group==RESET_FACTORY) {
-        if (!store_available(SOC_DATA) || !store_available(EVENT_DATA)) return false;
+        if (!store_available(SOC_DATA) || !store_available(EVENT_DATA)) return WRITE_FAILED;
         uint32_t last=c.factory_generation;
         if (device.soc.factory_id>last) last=device.soc.factory_id;
         if (store_log_factory_id()>last) last=store_log_factory_id();
-        if (last>=UINT32_MAX-2u) return false;
+        if (last>=UINT32_MAX-2u) return WRITE_FAILED;
         defaults.offset_ma=c.offset_ma; defaults.gain_ppm=c.gain_ppm;
         memcpy(defaults.sn,c.sn,sizeof(c.sn));
         memcpy(defaults.update_id,c.update_id,sizeof(c.update_id));
         defaults.factory_generation=(last+1u)|1u;
-        return device_set_config(&defaults)==WRITE_DONE;
+        return device_set_config(&defaults);
     }
     switch (group) {
     case RESET_SW:
@@ -511,9 +523,11 @@ bool device_restore(unsigned group,uint32_t ms)
     case RESET_CALIBRATION:
         c.offset_ma=defaults.offset_ma; c.gain_ppm=defaults.gain_ppm;
         break;
-    default: return false;
+    default: return WRITE_FAILED;
     }
-    return device_set_config(&c)==WRITE_DONE;
+    WriteResult result=device_set_config(&c);
+    if (result==WRITE_DONE && group==RESET_HW && !device.hw_applied) return WRITE_DEFERRED;
+    return result;
 }
 
 static void powerdown(uint32_t ms)
@@ -596,6 +610,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         }
     }
     d->valid=sampled;
+    if (sampled) d->sample_tick_32k=pm_get_32k_tick();
     if (!sampled) {
         current_seen=false;
         control_gap(&d->control);

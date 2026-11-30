@@ -1,0 +1,116 @@
+#define D008_RADIO_HOST 1
+#include "../radio.c"
+#include <assert.h>
+#include <stdio.h>
+
+static bool shutting_down, pending_result;
+static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
+Device device;
+void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
+bool device_powering_down(void) {return shutting_down;}
+bool device_prepare_ota(void) {++prepared;return !shutting_down;}
+bool device_busy(void) {return false;}
+void device_release_ota(void) {}
+void wired_pause_frame(void) {}
+SaveStep device_checkpoint(bool *saved)
+{
+    *saved=true;
+    ++checkpoint_calls;
+    if (pending_result) return SAVE_WAIT;
+    return checkpoint_calls<wanted_checkpoints ? SAVE_MORE : SAVE_DONE;
+}
+unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint32_t ms)
+{
+    (void)s;(void)ms;
+    const uint8_t read[]={1,3,0x21,0,0,65,0,0};
+    assert(n==sizeof(read) && !memcmp(read,p,n));
+    ++requests;
+    if (pending_result) return RTU_PENDING;
+    for (unsigned i=0;i<135;++i) out[i]=i;
+    return 135;
+}
+static int otaWrite(void *packet)
+{
+    rf_packet_att_write_t *p=packet;
+    const uint8_t *bytes=&p->value;
+    assert(p->l2capLen==5 && bytes[0]==1 && bytes[1]==255);
+    ++ota_calls;
+    ota_start();
+    return 0;
+}
+static unsigned blc_gatt_pushHandleValueNotify(unsigned handle,unsigned attr,const u8 *p,unsigned n)
+{
+    (void)handle;
+    if (notify_blocked) {--notify_blocked;return 1;}
+    if (attr==8) {
+        assert(n<=20);
+        memcpy(notifications+notification_size,p,n);
+        notification_size+=n;
+        ++notices;
+    } else {
+        assert(attr==12 && n==4 && p[0]==6 && p[1]==255);
+        ota_failure=p[2];
+    }
+    return BLE_SUCCESS;
+}
+
+int main(void)
+{
+    product_radio_init();
+    assert(negotiated_mtu==65 && flash_locked);
+    state=BLS_LINK_STATE_CONN;
+    ccc[0]=ota_ccc[0]=1;
+    union {
+        rf_packet_att_write_t att;
+        uint8_t bytes[160];
+    } packet={0};
+    uint8_t *value=packet.bytes+__builtin_offsetof(rf_packet_att_write_t,value);
+    packet.att.l2capLen=142;
+    receive(&packet.att);
+    assert(!product_radio_request_pending()); /* BLE 不能单次写 65 字。 */
+    packet.att.l2capLen=11;
+    const uint8_t read[]={1,3,0x21,0,0,65,0,0};
+    memcpy(value,read,sizeof(read));
+    receive(&packet.att);
+    pending_result=true;
+    product_radio_poll(50);
+    assert(product_radio_request_pending() && !notification_size && requests==1);
+    notify_blocked=1;
+    pending_result=false;
+    for (unsigned i=0;i<8;++i) product_radio_poll(51+i);
+    assert(!product_radio_request_pending() && notices==7 && notification_size==135 && requests==2);
+    for (unsigned i=0;i<135;++i) assert(notifications[i]==i);
+
+    packet.att.l2capLen=5;
+    value[0]=1; value[1]=255;
+    wanted_checkpoints=100;
+    ota_receive(&packet.att);
+    value[0]=0; /* 排队时已经复制 START。 */
+    for (unsigned i=0;i<99;++i) {
+        product_radio_poll(100+i);
+        assert(!update_active() && !ota_calls);
+    }
+    product_radio_poll(199);
+    assert(update_active() && ota_calls==1 && prepared==2 && !last_manual_latency);
+    ota_result(OTA_WRITE_FLASH_ERR);
+    assert(!update_active() && flash_locked && last_manual_latency==12);
+    assert(restored_interval==24 && restored_latency==12 && restored_timeout==500);
+
+    value[0]=1;
+    pending_result=true;
+    ota_receive(&packet.att);
+    product_radio_poll(400);
+    product_radio_poll(800);
+    assert(!update_preparing() && !update_active() && ota_failure==OTA_WRITE_FLASH_ERR);
+    state=0;
+    disconnected(0,NULL,0);
+    pending_result=false;
+    product_radio_poll(900);
+    assert(!ota_offline_retry && flash_locked && ota_calls==1);
+    shutting_down=true;
+    state=BLS_LINK_STATE_CONN;
+    ota_receive(&packet.att);
+    product_radio_poll(901);
+    assert(!update_active() && ota_calls==1);
+    puts("PASS BLE: MTU 65, seven notifications, retry, OTA save-before-START, abort and connection restore");
+}

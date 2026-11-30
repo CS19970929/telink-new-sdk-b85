@@ -17,7 +17,11 @@ static volatile bool uart_mode,rx_ready,transmitting;
 static volatile unsigned edges;
 static volatile uint32_t first_edge;
 static bool high_seen,pad_armed;
-static uint32_t last_uart_ms,last_frame_ms,last_cell_ms;
+static uint32_t last_uart_ms,last_frame_ms,last_cell_ms, uart_tx_ms;
+static uint8_t uart_stream[512];
+static unsigned uart_size;
+static bool uart_waiting;
+enum { UART_FRAME_MAX=256, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
 static volatile uint32_t frame_due;
 enum { LISHEN_IDLE_TICKS=16000000 };
 static unsigned startup,identity_count;
@@ -39,7 +43,9 @@ void wired_stop(void)
     dma_chn_irq_status_clr(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX);
     cpu_set_gpio_wakeup(RX,Level_High,0); pad_armed=false;
     gpio_set_func(TX,AS_GPIO); gpio_set_output_en(TX,0); gpio_write(TX,0);
-    uart_mode=rx_ready=false; edges=0; irq_restore(irq);
+    uart_mode=rx_ready=false; edges=0;
+    uart_size=0; uart_waiting=false;
+    irq_restore(irq);
 }
 void wired_init(void)
 {
@@ -52,12 +58,12 @@ void wired_init(void)
 static void uart_enter(uint32_t ms)
 {
     u8 irq=irq_disable(); stop_timer(); gpio_en_interrupt_risc0(RX,0);
-    rx.size=0; uart_recbuff_init((u8 *)&rx,sizeof(rx));
     uart_gpio_set(TX,RX); uart_reset(); uart_init(9,13,PARITY_NONE,STOP_BIT_ONE);
+    rx.size=0; uart_recbuff_init((u8 *)&rx,sizeof(rx));
     uart_dma_enable(1,1); uart_irq_enable(0,0);
     dma_chn_irq_status_clr(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX);
     dma_chn_irq_enable(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX,1);
-    irq_set_mask(FLD_IRQ_DMA_EN); rx_ready=false; uart_mode=true; last_uart_ms=ms;
+    irq_set_mask(FLD_IRQ_DMA_EN); rx_ready=false; uart_mode=true; last_uart_ms=uart_tx_ms=ms;
     irq_restore(irq);
 }
 /* 第 0 段为同步，剩余位置每次只处理一个位的一个半毫秒电平。 */
@@ -149,22 +155,70 @@ bool wired_prepare_suspend(void)
     return true;
 }
 
+/* DMA 可能在 RTU 尾部前报告短空窗，也可能带回多条请求。 */
+static unsigned uart_frame_size(const uint8_t *p,unsigned n)
+{
+    if (n<2) return 0;
+    switch (p[1]) {
+    case 3: case 6: return 8;
+    case 16: return n<7 ? 0 : 9u+p[6];
+    case 0x42:
+        if (n<3) return 0;
+        if (p[2]==1) return 9;
+        if (p[2]==5) return n<7 ? 0 : 9u+p[6];
+        return 7;
+    default: return n<4 ? 0 : n;
+    }
+}
+
+static void uart_poll(uint32_t ms)
+{
+    if (rx_ready) {
+        unsigned n=rx.size;
+        bool parity_error=uart_is_parity_error();
+        bool valid=n<=UART_FRAME_MAX && !parity_error;
+        unsigned buffered=uart_frame_size(uart_stream,uart_size);
+        if (!uart_waiting && (!buffered || buffered>uart_size) &&
+            (!valid || ms-last_uart_ms>=UART_PARTIAL_MS)) uart_size=0;
+        if (valid && n<=sizeof(uart_stream)-uart_size) {
+            memcpy(uart_stream+uart_size,rx.data,n);
+            uart_size+=n;
+        }
+        u8 irq=irq_disable();
+        if (parity_error) uart_clear_parity_error();
+        rx_ready=false;
+        rx.size=0;
+        uart_recbuff_init((u8 *)&rx,sizeof(rx));
+        irq_restore(irq);
+        last_uart_ms=ms;
+    }
+    if (uart_tx_is_busy()) {
+        if (ms-uart_tx_ms>=UART_TX_MS) wired_init();
+        return;
+    }
+    unsigned size=uart_frame_size(uart_stream,uart_size);
+    if (size>UART_FRAME_MAX) uart_size=0;
+    else if (size && size<=uart_size) {
+        unsigned reply=rtu_channel(&session,uart_stream,size,tx.data,ms);
+        uart_waiting=reply==RTU_PENDING;
+        if (uart_waiting) return;
+        uart_size-=size;
+        for (unsigned i=0;i<uart_size;++i) uart_stream[i]=uart_stream[i+size];
+        tx.size=reply;
+        if (reply) {
+            uart_tx_ms=ms;
+            uart_send_dma((u8 *)&tx);
+        }
+        return;
+    } else if (ms-last_uart_ms>=UART_PARTIAL_MS) uart_size=0;
+    if (ms-last_uart_ms>=UART_IDLE_MS && !rx_ready) wired_init();
+}
+
 void wired_poll(uint32_t ms)
 {
     wired_cancel_suspend();
     if (uart_mode) {
-        if (rx_ready && !uart_tx_is_busy()) {
-            unsigned n=rx.size;
-            unsigned size=n<=256?rtu_channel(&session,rx.data,n,tx.data,ms):0;
-            if (size==RTU_PENDING) return;
-            tx.size=size;
-            u8 irq=irq_disable();
-            rx_ready=false; rx.size=0; uart_recbuff_init((u8 *)&rx,sizeof(rx));
-            irq_restore(irq);
-            if (tx.size) uart_send_dma((u8 *)&tx);
-            last_uart_ms=ms;
-        }
-        if (ms-last_uart_ms>=10000 && !rx_ready && !uart_tx_is_busy()) wired_init();
+        uart_poll(ms);
         return;
     }
     u8 irq=irq_disable();

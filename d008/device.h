@@ -11,6 +11,7 @@ typedef struct {
     AfeProfile hw_profile;
     bool valid, configured, afe_fault, storage_fault, hw_applied;
     uint8_t allowed, hw_error;
+    uint32_t sample_tick_32k;
 } Device;
 extern Device device;
 void device_init(void);
@@ -26,9 +27,10 @@ enum {
     RESET_SW=1, RESET_HW, RESET_BUSINESS, RESET_BALANCE, RESET_ENDPOINTS,
     RESET_CALIBRATION, RESET_SOC, RESET_CYCLE, RESET_LOG, RESET_FACTORY=0xfac7
 };
-bool device_restore(unsigned group,uint32_t ms);
+WriteResult device_restore(unsigned group,uint32_t ms);
 WriteResult device_set_config(const Config *candidate);
 bool device_refresh_hw(void);
 bool device_request_shutdown(uint32_t ms);
 bool device_busy(void);
+bool device_powering_down(void);
 uint16_t device_mos_status(void);
