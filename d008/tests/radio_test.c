@@ -54,6 +54,16 @@ static unsigned blc_gatt_pushHandleValueNotify(unsigned handle,unsigned attr,con
     return BLE_SUCCESS;
 }
 
+static void disconnect_before_ota_finish(void)
+{
+    stack_flash(FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_BEGIN,0,0x3f000);
+    assert(update_active() && !flash_locked);
+    state=0;
+    disconnected(0,NULL,0);
+    /* SDK 主循环还需要写启动标志或清理目标槽。 */
+    assert(update_active() && !flash_locked);
+}
+
 int main(void)
 {
     product_radio_init();
@@ -112,5 +122,24 @@ int main(void)
     ota_receive(&packet.att);
     product_radio_poll(901);
     assert(!update_active() && ota_calls==1);
-    puts("PASS BLE: MTU 65, seven notifications, retry, OTA save-before-START, abort and connection restore");
+
+    shutting_down=false;
+    ota_receive(&packet.att);
+    product_radio_poll(1000);
+    assert(ota_calls==2);
+    disconnect_before_ota_finish();
+    ota_result(OTA_FAIL_DUE_TO_CONNECTION_TERMINATE);
+    stack_flash(FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END,0,0x3f000);
+    assert(!update_active() && flash_locked);
+
+    state=BLS_LINK_STATE_CONN;
+    ota_receive(&packet.att);
+    product_radio_poll(1100);
+    assert(ota_calls==3);
+    disconnect_before_ota_finish();
+    ota_result(OTA_SUCCESS);
+    assert(update_active() && !flash_locked);
+    stack_flash(FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END,0,0x3f000);
+    assert(update_active() && flash_locked); /* 重启前业务 Flash 继续暂缓。 */
+    puts("PASS BLE: MTU 65, seven notifications, checkpoint, OTA disconnect and SDK flash finish");
 }

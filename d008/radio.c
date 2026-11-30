@@ -187,10 +187,7 @@ static void disconnected(u8 event,u8 *data,int n)
 {
     (void)event; (void)data; (void)n;
     rtu_reset(&session); request_size=response_size=sent=0;
-    if (ble_updating) {
-        ble_updating=false;
-        update_lock(true);
-    }
+    /* SDK 断链后还要写启动标志或清理目标槽。OTA 活动态和 Flash 锁由 SDK 收尾。 */
     if (ota_stage!=OTA_IDLE) {
         ota_stage=OTA_IDLE;
         ota_offline_retry=true;
