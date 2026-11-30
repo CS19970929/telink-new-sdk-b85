@@ -104,6 +104,8 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
         if (!dvc_read(0x55,&ctrl,1)) return AFE_ERROR;
         if (ctrl&1u) return AFE_WAIT;
         if (!dvc_read(0x01,&status,1)) return AFE_ERROR;
+        /* CAMZ 已完成并清除旧标志，两帧新 CC2 从这里单独计时。 */
+        zero_started_ms=ms;
         zero_stage=ZERO_FIRST;
         return AFE_WAIT;
     }

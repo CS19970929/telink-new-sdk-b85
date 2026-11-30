@@ -144,6 +144,38 @@ static void charger_wake(const Config *config)
     test_cc2=0;
 }
 
+static void post_camz_deadline(const Config *config,bool stalled)
+{
+    status=0x50;
+    camz_stuck=true;
+    unsigned initial_reads=status_reads, initial_camz=camz_writes;
+    afe_begin(config,true);
+    for (unsigned i=0;i<40 && status_reads==initial_reads;++i) assert(setup_step()==AFE_WAIT);
+    assert(status_reads==initial_reads+1);
+    uint32_t zero_start=setup_ms;
+    assert(setup_step()==AFE_WAIT && camz_writes==initial_camz+1);
+    while (setup_ms-zero_start<1400u) assert(setup_step()==AFE_WAIT);
+
+    cadc_ctrl&=(uint8_t)~1u;
+    status=0x20;
+    assert(setup_step()==AFE_WAIT);
+    uint32_t verify_start=setup_ms;
+    if (stalled) {
+        while (setup_ms-verify_start<1475u) assert(setup_step()==AFE_WAIT);
+        assert(setup_step()==AFE_ERROR);
+    } else {
+        /* 实板在总计 1.5 s 时仍无首帧。校零结束后两次转换各约 256 ms。 */
+        for (unsigned sample=0;sample<2;++sample) {
+            status=0x20;
+            for (unsigned i=0;i<10;++i) assert(setup_step()==AFE_WAIT);
+            status=0x50;
+            assert(setup_step()==(sample==0?AFE_WAIT:AFE_OK));
+        }
+    }
+    assert(camz_writes==initial_camz+1);
+    camz_stuck=false;
+}
+
 int main(void)
 {
     Config config;
@@ -262,6 +294,8 @@ int main(void)
         if (camz_writes==2) status=0xd0; /* CAMZ 已触发，接入充电器也须核验校零结果。 */
     }
     assert(result==AFE_ERROR && camz_writes==2);
+    post_camz_deadline(&config,false);
+    post_camz_deadline(&config,true);
 
     uint8_t remaining=0;
     alarm=0x41;
