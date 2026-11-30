@@ -58,9 +58,6 @@
 #define AFE_OCC2       		(200) 
 #define AFE_OCC2_filter  	(10)
 
-#define AFE_ODC1_filter  	(1000)
-#define AFE_ODC2_filter  	(60)
-
 /*curValue*/  /*defaultValue*/ /*maxValue*/ /*minValue*/
 #define AFE_PARAMETERS_RS485_STRUCTION_DEFAULT  {\
 	/*单节过压*/			AFE_COV,			AFE_COV,			5000,	1000,\

@@ -42,7 +42,7 @@
 #define C11_AND_C11pro         13
 #define test_default         14
 
-#define FD_BMS_TYPE   C21
+#define FD_BMS_TYPE   C11_AND_C11pro
 
 #define  BMS_SOFTWARE_VERDION_DEFAULT  	"V1.0" 
 
@@ -143,7 +143,7 @@
 #define SeriesNum  (13)
 #define CapacityFactory (104)
 #define  BMS_HARDWARE_VERDION_DEFAULT   "C11"
-// #define  BMS_SOFTWARE_VERDION_DEFAULT  	"D002" 
+#define  BMS_SERIAL_NUMBER_DEFAULT  	"D002-20261130"
 #define AFE_ODC1       		(400) 
 #define AFE_ODC2       		(600) 
 #else
@@ -157,15 +157,23 @@
 #if (FD_BMS_TYPE == C21)
 #define CS_Res			  2
 #define CS_Res_Num		2
+#define AFE_ODC1_filter  	(100)
+#define AFE_ODC2_filter  	(60)
 #elif (FD_BMS_TYPE == T1_AND_T2)
 #define CS_Res			  2
 #define CS_Res_Num		3
+#define AFE_ODC1_filter  	(1000)
+#define AFE_ODC2_filter  	(60)
 #elif (FD_BMS_TYPE == M25)
 #define CS_Res			  2
 #define CS_Res_Num		3
+#define AFE_ODC1_filter  	(1000)
+#define AFE_ODC2_filter  	(60)
 #else
 #define CS_Res			  2
 #define CS_Res_Num		2
+#define AFE_ODC1_filter  	(100)
+#define AFE_ODC2_filter  	(60)
 #endif
 
 // #define DEV_NAME_STR  "BT_star001"
