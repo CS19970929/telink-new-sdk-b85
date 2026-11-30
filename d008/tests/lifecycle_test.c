@@ -16,7 +16,7 @@ static int32_t cc2;
 static bool sample_error;
 static unsigned defer_programs, defer_erases;
 static bool hold_erase;
-static unsigned setup_steps, shutdown_count, flash_writes;
+static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
 static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off;
@@ -82,6 +82,7 @@ DvcStartupResult dvc_startup_off(DvcStartup *startup)
 }
 bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 {
+    ++dvc_reads;
     if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup) ||
         (reg==0x0f && sample_error)) return false;
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
@@ -414,6 +415,24 @@ int main(int argc,char **argv)
 
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
+    if (argc>1 && !strcmp(argv[1],"afe-reset")) {
+        chip[0x77]=0xc0; /* 正常工作的 AFE 中途掉电，MCU 的缓存仍在。 */
+        samples_for(200);
+        assert(!drive && !device.valid && !device.hw_applied);
+        unsigned reads=dvc_reads;
+        uint8_t hw[]={1,3,0x25,0x40,0,35,0,0}, reply[256];
+        RtuSession session={0};
+        assert(exchange(&session,hw,sizeof(hw),reply)==75 && reply[3]==255);
+        samples_for(1000);
+        assert(reads==dvc_reads); /* 查询和采样均不能越过静默期。 */
+        run_for(5000);
+        assert(drive==15 && device.valid && device.hw_applied);
+        cell_mv=0;
+        samples_for(200);
+        assert(!drive && !device.valid && device.afe_fault);
+        puts("PASS AFE reset: safe fallback, watchdog silence, bus recovery and missing cell");
+        return 0;
+    }
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
         assert(device_restore(RESET_FACTORY,ms));

@@ -4,7 +4,7 @@
 static void le(uint8_t *p,unsigned value) {p[0]=value; p[1]=value>>8;}
 static uint8_t fault_code(const Device *d)
 {
-    unsigned f=d->control.latched, a=d->sample.alarms;
+    unsigned f=d->control.latched, a=d->control.hw_faults|d->sample.alarms;
     if (f&(1u<<DISCHARGE_COLD)) return 9;
     if ((f&(1u<<CHARGE_OC)) || (a&0x0a)) return 8;
     if ((f&((1u<<OV)|(1u<<PACK_OV))) || (a&0x40)) return 7;

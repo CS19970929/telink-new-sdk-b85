@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static uint8_t status, alarm, clear_mask, fet_status, cadc_ctrl;
+static uint8_t status, alarm, clear_mask, fet_status, cadc_ctrl, watchdog;
 static int32_t test_cc2;
 static uint32_t setup_ms;
 static unsigned camz_writes;
@@ -26,6 +26,7 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
         uint32_t bits=(uint32_t)test_cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet_status;
     } else if (reg==0x55 && length==1) data[0]=cadc_ctrl;
+    else if (reg==0x77 && length==1) data[0]=watchdog;
     else if (reg==0 && length==1) {
         data[0]=alarm;
         return alarm_read_ok;
@@ -66,6 +67,7 @@ bool dvc_set(uint8_t reg, uint8_t value, uint8_t mask)
     if (reg==0x62) {assert(mask==0x7f); sc_setting=value;}
     if (reg==0x63) assert(value==0x20 && mask==0xff);
     if (reg==0x55) cadc_ctrl=value;
+    if (reg==0x77) watchdog=value;
     if (reg==0x74) {assert(mask==0xff); gp123_mode=value;}
     if (reg==0x6d) {assert(mask==0x3f && !(value&4)); measure_mode=value;}
     return true;
@@ -162,6 +164,12 @@ int main(void)
         assert(s.ma==(current>-200 && current<200?0:current));
     }
     config.offset_ma=0;
+    status=0x40;
+    assert(afe_sample(&config,2850,&s)==AFE_OK);
+    assert(afe_sample(&config,4100,&s)==AFE_ERROR);
+    watchdog=0xc0;
+    assert(afe_sample(&config,4150,&s)==AFE_UNSAFE);
+    status=0x50;
     test_cc2=2400;
     afe_begin(&config,true);
     result=AFE_WAIT;

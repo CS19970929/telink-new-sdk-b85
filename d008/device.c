@@ -22,7 +22,8 @@ enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
 static unsigned config_attempts, soc_attempts, factory_attempts, log_attempts, shutdown_errors;
 static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS;
-static bool command_shutdown_pending, shutdown_acc, shutdown_bus, shutdown_soc_saved;
+static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
+static void powerdown(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
 enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_MS = 500 };
@@ -228,7 +229,12 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 {
     uint8_t keep=((allowed&CHARGE)?0x03u:0u) | ((allowed&DISCHARGE)?0x0cu:0u);
     uint8_t drive=device.outputs.drive & keep & ~device.outputs.reverse_modes;
-    if (!afe_outputs(drive,0,ms)) {silence(ms);return false;}
+    if (!afe_outputs(drive,0,ms) || !afe_read_fets(&device.sample.fet) ||
+        (!(drive&2u) && (device.sample.fet&CHARGE)) ||
+        (!(drive&8u) && (device.sample.fet&DISCHARGE))) {
+        silence(ms);
+        return false;
+    }
     device.outputs.drive=drive;
     device.outputs.reverse_modes=0;
     device.outputs.balance=0;
@@ -286,11 +292,7 @@ static void finish_powerdown(void)
 {
     mode=SHUTDOWN;
     if (shutdown_bus && !afe_shutdown()) device.afe_fault=true;
-    if (!shutdown_acc) {gpio_write(GPIO_PC4,0);return;}
-    if (!gpio_read(GPIO_PA0)) start_reboot();
-    cpu_set_gpio_wakeup(GPIO_PA0,Level_Low,1);
-    cpu_sleep_wakeup(DEEPSLEEP_MODE,PM_WAKEUP_PAD,0);
-    start_reboot();
+    gpio_write(GPIO_PC4,0);
 }
 
 bool device_service(uint32_t ms)
@@ -320,7 +322,7 @@ bool device_service(uint32_t ms)
         /* 先让 Modbus 应答离开传输队列，按旧合同最多等 500 ms。 */
         if (ms-command_shutdown_ms<COMMAND_REPLY_MS &&
             (wired_reply_pending() || product_radio_reply_pending())) return true;
-        device_powerdown(false);
+        powerdown(ms);
         return false;
     }
     if (mode==SETUP) {
@@ -514,24 +516,23 @@ bool device_restore(unsigned group,uint32_t ms)
     return device_set_config(&c)==WRITE_DONE;
 }
 
-void device_powerdown(bool acc)
+static void powerdown(uint32_t ms)
 {
     if (mode>=SHUTDOWN_SAVE) return;
-    shutdown_bus=mode!=QUIET && afe_confirm_off(service_ms);
+    shutdown_bus=mode!=QUIET && afe_confirm_off(ms);
     if (!shutdown_bus) device.afe_fault=true;
-    shutdown_acc=acc;
     shutdown_soc_saved=false;
     shutdown_errors=0;
     ota_holding=false;
-    shutdown_ms=service_ms;
-    shutdown_attempt_ms=service_ms-SHUTDOWN_RETRY_MS;
+    shutdown_ms=ms;
+    shutdown_attempt_ms=ms-SHUTDOWN_RETRY_MS;
     mode=SHUTDOWN_SAVE;
     command_shutdown_pending=false;
     gpio_write(D008_RUN_LED_PIN,0);
     device.valid=device.hw_applied=false;
     device.outputs=(Outputs){0};
     wired_stop();
-    if (device.configured && !factory_pending()) (void)history_note(2,service_ms);
+    if (device.configured && !factory_pending()) history_note(2,ms);
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     bls_pm_setAppWakeupLowPower(0,0);
     bls_ll_setAdvEnable(BLC_ADV_DISABLE);
@@ -567,23 +568,30 @@ void device_measure(uint32_t tick,uint32_t ms)
             if (result==AFE_OK && sampled && d->configured && !factory_pending()) {
                 Outputs out=control_sample(&d->control,&d->config,&next,ms,(update_active() || config_holding || ota_holding)?0:d->allowed,
                                            current_qualified(ms),gpio_read(GPIO_PB1)!=0);
+                bool changing=d->outputs.drive!=out.drive;
                 bool closing=(d->outputs.drive & ~out.drive)!=0;
                 bool output_ok=afe_outputs(out.drive,out.balance,ms);
                 if (output_ok) d->outputs=out;
-                if (!output_ok && closing) silence(ms);
                 if (!output_ok || (out.ack && !afe_ack(out.ack,&remaining))) result=AFE_ERROR;
                 else if (out.ack) {
                     control_acknowledged(&d->control,out.ack,remaining);
                     d->sample.alarms=remaining;
                 }
+                if (result==AFE_OK && (changing || out.ack) && !afe_read_fets(&d->sample.fet)) result=AFE_ERROR;
+                unsigned forced_off=(!(out.drive&2u)?CHARGE:0) | (!(out.drive&8u)?DISCHARGE:0);
+                if ((result==AFE_ERROR && closing) ||
+                    (result==AFE_OK && (d->sample.fet&forced_off))) result=AFE_UNSAFE;
             }
             if (result==AFE_OK && sampled) {d->afe_fault=false; failing=false;}
         }
-        if (result==AFE_ERROR) {
+        if (result==AFE_UNSAFE) {
+            sampled=false;
+            silence(ms);
+        } else if (result==AFE_ERROR) {
             sampled=false;
             if (mode==SAMPLING) {
                 if (!failing) {failing=true; fail_ms=ms;}
-                if (ms-fail_ms>=1000 || (next.alarms & 0x80)) silence(ms);
+                if (ms-fail_ms>=1000 || (next.alarms & IWT)) silence(ms);
             }
         }
     }
@@ -624,7 +632,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         if (!(sleep_tracking&bit)) sleep_since[i]=ms;
         /* 允许已经发生的恢复充电完成。持续保护期间的计时不会被清零。 */
         if (bit==SLEEP_UV && d->sample.ma<0 && (d->sample.fet&CHARGE)) continue;
-        if (ms-sleep_since[i]>=delays[i]) {device_powerdown(false);break;}
+        if (ms-sleep_since[i]>=delays[i]) {powerdown(ms);break;}
     }
     sleep_tracking=sleep_conditions;
     if (d->afe_fault) active|=1u<<13;
@@ -645,7 +653,9 @@ bool device_set_allowed(uint8_t allowed,uint32_t ms)
     if (!fresh || config_holding || ota_holding) return mode!=SAMPLING || revoke_outputs(allowed,ms);
     Outputs next=control_sample(&device.control,&device.config,&device.sample,ms,allowed,
                                 true,gpio_read(GPIO_PB1)!=0);
-    if (!afe_outputs(next.drive,next.balance,ms)) {
+    if (!afe_outputs(next.drive,next.balance,ms) || !afe_read_fets(&device.sample.fet) ||
+        (!(next.drive&2u) && (device.sample.fet&CHARGE)) ||
+        (!(next.drive&8u) && (device.sample.fet&DISCHARGE))) {
         device.allowed &= previous;
         silence(ms);
         return false;

@@ -2,7 +2,8 @@
 #include "dvc_bus.h"
 #include <string.h>
 
-enum { CC2_DONE = 0x10, VADC_DONE = 0x40, ADC_DONE = CC2_DONE|VADC_DONE };
+enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE,
+       WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7 };
 
 static const Config *setup;
 static DvcStartup startup;
@@ -146,7 +147,7 @@ AfeResult afe_setup_step(uint32_t ms)
         /* 双关确认后优先退出复位默认短路配置，保留 SCDE 和 SCD 锁存。 */
         {0x62,i[9],0x7f}, {0x63,i[10],0xff},
         {0x67,0,0xff}, {0x68,0,0xff}, {0x69,0,0xff},
-        {0x77,0xc4,0xe7}, /* 4 s 看门狗，保留 V3P3 供电。 */
+        {WDT_REG,WDT_CONFIG,WDT_MASK}, /* 4 s 看门狗，保留 V3P3 供电。 */
         {0x53,0x50,0xff}, {0x54,0x78,0xff}, {0x66,2,0xff},
         {0x74,0x09,0xff}, /* GP1 高阻，GP2/3 为 NTC。 */
         {0x75,0x7f,0xff}, {0x55,0x88,0x8d},
@@ -195,6 +196,10 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
 {
     uint8_t header[7], therm[10], cells[16];
     Sample next = {0};
+    uint8_t watchdog;
+    /* IWT 复位后回到关闭档。此时不得沿用驱动或保护已配置的缓存。 */
+    if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
+    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
     if (!dvc_read(0,header,sizeof(header))) return AFE_ERROR;
     uint8_t flags = header[1] & ADC_DONE; /* 0x01 的 VADF 与 CC2F 读清 */
     seen |= flags; progress |= flags;
@@ -229,6 +234,7 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
         }
     }
     *out = next;
+    if (next.min_mv<500 || next.max_mv>4800) return AFE_UNSAFE;
     return AFE_OK;
 }
 
@@ -256,10 +262,18 @@ bool afe_disable_outputs(uint32_t ms)
     return afe_outputs(0,0,ms);
 }
 
+bool afe_read_fets(uint8_t *fet)
+{
+    uint8_t value;
+    if (!dvc_read(0x06,&value,1)) return false;
+    *fet=value&3u;
+    return true;
+}
+
 bool afe_confirm_off(uint32_t ms)
 {
     uint8_t fet;
-    return afe_disable_outputs(ms) && dvc_read(0x06,&fet,1) && !(fet&3u);
+    return afe_disable_outputs(ms) && afe_read_fets(&fet) && !fet;
 }
 
 bool afe_ack(uint8_t flags, uint8_t *remaining)

@@ -30,6 +30,5 @@ bool device_restore(unsigned group,uint32_t ms);
 WriteResult device_set_config(const Config *candidate);
 bool device_refresh_hw(void);
 bool device_request_shutdown(uint32_t ms);
-void device_powerdown(bool acc);
 bool device_busy(void);
 uint16_t device_mos_status(void);
