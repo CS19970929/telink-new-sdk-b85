@@ -42,7 +42,7 @@
 #define C11_AND_C11pro         13
 #define test_default         14
 
-#define FD_BMS_TYPE   C11_AND_C11pro
+#define FD_BMS_TYPE   D3PRO
 
 #define  BMS_SOFTWARE_VERDION_DEFAULT  	"V1.0" 
 
@@ -138,7 +138,7 @@
 #define AFE_ODC2       		(500) 
 #define  BMS_HARDWARE_VERDION_DEFAULT   "D3PRO"
 // #define  BMS_SOFTWARE_VERDION_DEFAULT  	"D003" 
-#define  BMS_SERIAL_NUMBER_DEFAULT  	"D003-20260831"
+#define  BMS_SERIAL_NUMBER_DEFAULT  	"D003-20261130"
 #elif (FD_BMS_TYPE == C11_AND_C11pro)
 #define SeriesNum  (13)
 #define CapacityFactory (104)
