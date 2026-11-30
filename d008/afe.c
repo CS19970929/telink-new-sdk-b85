@@ -3,7 +3,10 @@
 #include <string.h>
 
 enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE,
-       WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7 };
+       WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7,
+       FET_FEEDBACK_MASK=0x0f, ALARM_SCD=0x01,
+       SCD_REG=0x62, SCD_DELAY_REG=0x63, SCD_ENABLE=0x40,
+       SCD_THRESHOLD_MASK=0x3f, SCD_WRITABLE=SCD_ENABLE|SCD_THRESHOLD_MASK };
 
 static const Config *setup;
 static DvcStartup startup;
@@ -53,7 +56,7 @@ static AfeProfile protection_encode(const Config *c)
     return (AfeProfile) {
         {c->hw_d1_a10/10,c->hw_c1_a10/10,c->hw_d1_ms/8-1,c->hw_c1_ms/8-1,0,
          0x40 | (c->hw_d2_a10/160-1),0x40 | (c->hw_c2_a10/160-1),
-         c->hw_d2_ms/4-1,c->hw_c2_ms/4-1,0x40 | (c->hw_sc_a10/400),c->hw_sc_us*100u/781u},
+         c->hw_d2_ms/4-1,c->hw_c2_ms/4-1,SCD_ENABLE | (c->hw_sc_a10/400),c->hw_sc_us*100u/781u},
         {ov>>4,(ov<<4)|voltage_delay(c->hw_ov_ms),uv>>4,(uv<<4)|voltage_delay(c->hw_uv_ms)}
     };
 }
@@ -87,7 +90,7 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 {
     uint8_t data[7], ctrl, status;
     if (zero_stage==ZERO_IDLE) {
-        if (!dvc_read(0x06,data,1) || (data[0]&3) || !dvc_read(0x01,&status,1)) return AFE_ERROR;
+        if (!dvc_read(0x06,data,1) || (data[0]&FET_FEEDBACK_MASK) || !dvc_read(0x01,&status,1)) return AFE_ERROR;
         zero_started_ms=zero_poll_ms=ms;
         zero_stage=ZERO_BEFORE;
         return AFE_WAIT;
@@ -102,7 +105,7 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
         zero_stage=ZERO_FIRST;
         return AFE_WAIT;
     }
-    if (!dvc_read(0,data,sizeof(data)) || (data[6]&3)) return AFE_ERROR;
+    if (!dvc_read(0,data,sizeof(data)) || (data[6]&FET_FEEDBACK_MASK)) return AFE_ERROR;
     if (!(data[1]&CC2_DONE)) return AFE_WAIT;
     int32_t ma=calibrated_current(c,raw_current(data));
     if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_ERROR;
@@ -133,7 +136,18 @@ void afe_begin(const Config *config,bool recalibrate)
     if (recalibrate) zero_checked=false;
 }
 
-/* 每次最多配置一个地址，让主循环在寄存器之间服务 BLE。 */
+static bool prepare_startup_scd(void)
+{
+    uint8_t scd, alarm;
+    if (!dvc_read(SCD_REG,&scd,1)) return false;
+    /* SCDT=0 只见于复位默认或未完成的启动配置；有效运行档保留原锁存。 */
+    if (scd&SCD_THRESHOLD_MASK) return true;
+    if ((scd&SCD_ENABLE) && !dvc_set(SCD_REG,scd&~SCD_ENABLE,SCD_WRITABLE)) return false;
+    /* 已确认四路输出关闭。DVC 关闭 SCDE 时解除 SCD，其它 ALARM 位保持。 */
+    return dvc_read(0,&alarm,1) && !(alarm&ALARM_SCD);
+}
+
+/* 启动先确认输出和默认保护。后续每次配置一个地址，让主循环服务 BLE。 */
 AfeResult afe_setup_step(uint32_t ms)
 {
     if (!setup || !config_valid(setup)) return AFE_ERROR;
@@ -144,8 +158,8 @@ AfeResult afe_setup_step(uint32_t ms)
     struct Setting { uint8_t reg, value, writable; };
     const struct Setting settings[] = {
         {0x51,0,0xff},
-        /* 双关确认后优先退出复位默认短路配置，保留 SCDE 和 SCD 锁存。 */
-        {0x62,i[9],0x7f}, {0x63,i[10],0xff},
+        /* 先核验正式延时，再启用正式短路档。 */
+        {SCD_DELAY_REG,i[10],0xff}, {SCD_REG,i[9],SCD_WRITABLE},
         {0x67,0,0xff}, {0x68,0,0xff}, {0x69,0,0xff},
         {WDT_REG,WDT_CONFIG,WDT_MASK}, /* 4 s 看门狗，保留 V3P3 供电。 */
         {0x53,0x50,0xff}, {0x54,0x78,0xff}, {0x66,2,0xff},
@@ -168,7 +182,8 @@ AfeResult afe_setup_step(uint32_t ms)
             uint8_t fet;
             DvcStartupResult result=dvc_startup_off(&startup);
             if (result==DVC_STARTUP_WAIT) return AFE_WAIT;
-            if (result!=DVC_STARTUP_OK || !dvc_read(0x06,&fet,1) || (fet & 3u)) return AFE_ERROR;
+            if (result!=DVC_STARTUP_OK || !dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) ||
+                !prepare_startup_scd()) return AFE_ERROR;
         } else if (!dvc_set(s->reg,value,s->writable)) return AFE_ERROR;
         ++setup_index;
         return AFE_WAIT;
@@ -178,7 +193,7 @@ AfeResult afe_setup_step(uint32_t ms)
         if (result!=AFE_OK) return result;
     }
     uint8_t fet, trim, status;
-    if (!dvc_read(0x06,&fet,1) || (fet & 3) || !dvc_read(0x7e,&trim,1) ||
+    if (!dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) || !dvc_read(0x7e,&trim,1) ||
         !dvc_read(0x01,&status,1)) return AFE_ERROR;
     rpu = 6800u + trim*25u;
     /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
@@ -188,7 +203,7 @@ AfeResult afe_setup_step(uint32_t ms)
 
 bool afe_setup_safe(void)
 {
-    /* 0x51 已核验关闭，0x62 / 0x63 已优先配置。 */
+    /* 输出已核验关闭，0x63 / 0x62 已写入并读回正式短路参数。 */
     return setup_index>=3;
 }
 

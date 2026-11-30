@@ -1,4 +1,5 @@
 #include "../afe.h"
+#include "../control.h"
 #include "../dvc_bus.h"
 #include <assert.h>
 #include <stdio.h>
@@ -9,8 +10,10 @@ static int32_t test_cc2;
 static uint32_t setup_ms;
 static unsigned camz_writes;
 static bool camz_stuck;
-static uint8_t first_settings[3], sc_setting;
-static unsigned settings_written, alarm_writes;
+static uint8_t first_settings[4], sc_setting=0x40;
+static unsigned settings_written, alarm_writes, scd_disables;
+static bool scd_stuck, scd_on_enable;
+static uint8_t failed_setting=0xff;
 static bool alarm_read_ok=true;
 static unsigned startup_waits;
 static uint16_t therm[]={0x4650,0x2710,0x2710,0x2710,0x2710};
@@ -32,6 +35,8 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
         return alarm_read_ok;
     } else if (reg==0x06 && length==1) {
         data[0]=fet_status;
+    } else if (reg==0x62 && length==1) {
+        data[0]=sc_setting;
     } else if (reg==0x0f && length==10) {
         for (unsigned i=0;i<5;++i) {
             data[2*i]=therm[i]>>8;
@@ -64,7 +69,15 @@ bool dvc_set(uint8_t reg, uint8_t value, uint8_t mask)
     if (settings_written<sizeof(first_settings)) first_settings[settings_written]=reg;
     ++settings_written;
     if (reg==0x51) assert(value==0 && mask==0xff);
-    if (reg==0x62) {assert(mask==0x7f); sc_setting=value;}
+    if (reg==failed_setting) return false;
+    if (reg==0x62) {
+        assert(mask==0x7f);
+        sc_setting=value;
+        if (!(value&0x40)) {
+            ++scd_disables;
+            if (!scd_stuck) alarm&=(uint8_t)~SCD;
+        } else if (scd_on_enable) alarm|=SCD;
+    }
     if (reg==0x63) assert(value==0x20 && mask==0xff);
     if (reg==0x55) cadc_ctrl=value;
     if (reg==0x77) watchdog=value;
@@ -90,6 +103,13 @@ static AfeResult setup_step(void)
     return afe_setup_step(setup_ms);
 }
 
+static AfeResult complete_setup(void)
+{
+    AfeResult result=AFE_WAIT;
+    for (unsigned i=0;i<40 && result==AFE_WAIT;++i) result=setup_step();
+    return result;
+}
+
 int main(void)
 {
     Config config;
@@ -98,34 +118,59 @@ int main(void)
     afe_begin(&config,false);
     assert(setup_step()==AFE_ERROR && settings_written==1 && first_settings[0]==0x51);
     failed_block=0xff;
-    for (uint8_t on=1;on<=2;++on) {
-        fet_status=on;
-        settings_written=0;
-        afe_begin(&config,false);
-        assert(setup_step()==AFE_ERROR && settings_written==1);
-    }
-    fet_status=0;
     settings_written=0;
-    alarm=1;
+    alarm=SCD|COV;
     status=0x50;
     startup_waits=2;
     afe_begin(&config,false);
     assert(setup_step()==AFE_WAIT && settings_written==0);
     assert(setup_step()==AFE_WAIT && settings_written==0);
-    assert(setup_step()==AFE_WAIT && settings_written==1 && first_settings[0]==0x51);
-    AfeResult result=AFE_WAIT;
-    for (unsigned i=0;i<40 && result==AFE_WAIT;++i) result=setup_step();
-    assert(result==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x28);
-    assert(config_valid(&config) && sc_setting==0x4f);
+    assert(setup_step()==AFE_WAIT && !afe_setup_safe() && alarm==COV && scd_disables==1);
+    assert(setup_step()==AFE_WAIT && !afe_setup_safe());
+    assert(setup_step()==AFE_WAIT && afe_setup_safe());
+    assert(complete_setup()==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x28);
+    assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
+    const uint8_t wake_settings[]={0x51,0x62,0x63,0x62};
+    assert(!memcmp(first_settings,wake_settings,sizeof(wake_settings)) && alarm_writes==0);
     assert(config.sw[PACK_OV].release==5600 && config.sw[PACK_UV].release==4800);
+
+    for (uint8_t on=1;on<=8;on<<=1) {
+        fet_status=on;
+        settings_written=0;
+        afe_begin(&config,false);
+        assert(setup_step()==AFE_ERROR && settings_written==1 && scd_disables==1);
+    }
+    fet_status=0;
+
+    /* 已配置的短路锁存不能因重配解除。 */
     config.hw_sc_a10=2000; /* 设备保存的值继续进入寄存器。 */
     settings_written=0;
+    alarm=SCD;
     afe_begin(&config,false);
-    result=AFE_WAIT;
-    for (unsigned i=0;i<40 && result==AFE_WAIT;++i) result=setup_step();
-    assert(result==AFE_OK && camz_writes==1 && sc_setting==0x45);
-    const uint8_t first_expected[]={0x51,0x62,0x63};
-    assert(!memcmp(first_settings,first_expected,sizeof(first_expected)) && alarm_writes==0);
+    assert(complete_setup()==AFE_OK && camz_writes==1 && sc_setting==0x45);
+    const uint8_t profile_settings[]={0x51,0x63,0x62};
+    assert(!memcmp(first_settings,profile_settings,sizeof(profile_settings)));
+    assert(alarm==SCD && scd_disables==1 && alarm_writes==0);
+
+    /* 清除未确认时保持关闭。延时提交失败后可从已关闭的默认档重试。 */
+    sc_setting=0x40;
+    scd_stuck=true;
+    afe_begin(&config,false);
+    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    scd_stuck=false;
+    sc_setting=0x40;
+    failed_setting=0x63;
+    afe_begin(&config,false);
+    assert(setup_step()==AFE_WAIT && alarm==0 && sc_setting==0);
+    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    failed_setting=0xff;
+
+    /* 正式短路保护重新使能后出现的新 SCD 仍须进入工作采样。 */
+    scd_on_enable=true;
+    afe_begin(&config,false);
+    assert(complete_setup()==AFE_OK && sc_setting==0x45 && alarm==SCD);
+    assert(scd_disables==3 && alarm_writes==0);
+    scd_on_enable=false;
 
     Sample s;
     status=0x40; /* VADF，CC2 尚未完成。 */
@@ -172,13 +217,11 @@ int main(void)
     status=0x50;
     test_cc2=2400;
     afe_begin(&config,true);
-    result=AFE_WAIT;
-    for (unsigned i=0;i<40 && result==AFE_WAIT;++i) result=setup_step();
-    assert(result==AFE_ERROR && camz_writes==1); /* 有电流时不触发 CAMZ。 */
+    assert(complete_setup()==AFE_ERROR && camz_writes==1); /* 有电流时不触发 CAMZ。 */
     test_cc2=0;
     camz_stuck=true;
     afe_begin(&config,true);
-    result=AFE_WAIT;
+    AfeResult result=AFE_WAIT;
     for (unsigned i=0;i<120 && result==AFE_WAIT;++i) result=setup_step();
     assert(result==AFE_ERROR && camz_writes==2);
 
@@ -189,6 +232,6 @@ int main(void)
     assert(afe_ack(1,&remaining) && remaining==0x40);
     alarm_read_ok=false;
     assert(!afe_ack(1,&remaining));
-    puts("PASS AFE: short-circuit setup order, MOS-off gate, latch retention, ADC freshness and W0C");
+    puts("PASS AFE: reset SCD cleanup, four FET feedback, genuine latch preservation, ADC freshness and W0C");
     return 0;
 }
