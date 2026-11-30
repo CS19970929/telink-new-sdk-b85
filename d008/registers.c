@@ -26,6 +26,79 @@ static const uint16_t build_identity[BUILD_IDENTITY_WORDS]={
 #endif
 
 static unsigned word(const uint8_t *p) {return ((unsigned)p[0]<<8)|p[1];}
+enum { HW_REQUIRED=0x7f, HW_LOAD_RELEASE_MS=1000 };
+
+static unsigned decode_voltage_delay(unsigned code)
+{
+    return code<8 ? 200+code*100 : (code-7)*1000;
+}
+
+static void hw_words(const Config *c,bool effective,uint16_t out[35])
+{
+    const uint16_t words[35]={1,0x1124,c->hw_ov_mv,c->hw_ov_ms,c->hw_ov_release_mv,c->hw_ov_release_ms,
+        c->hw_uv_mv,c->hw_uv_ms,c->hw_uv_release_mv,c->hw_uv_release_ms,
+        c->hw_d1_a10,c->hw_d1_ms,c->hw_d2_a10,c->hw_d2_ms,0,HW_LOAD_RELEASE_MS,
+        c->hw_c1_a10,c->hw_c1_ms,c->hw_c2_a10,c->hw_c2_ms,0,0,c->hw_sc_a10,c->hw_sc_us,
+        HW_LOAD_RELEASE_MS,0,0,0,0,0,0,0,0,0,HW_REQUIRED};
+    memcpy(out,words,sizeof(words));
+    if (!effective) return;
+    const uint8_t *i=device.hw_profile.current, *v=device.hw_profile.voltage;
+    out[2]=((uint16_t)v[0]<<4)+(v[1]>>4)+500;
+    out[3]=decode_voltage_delay(v[1]&15u);
+    out[6]=((uint16_t)v[2]<<4)+(v[3]>>4);
+    out[7]=decode_voltage_delay(v[3]&15u);
+    out[10]=i[0]*10u; out[11]=(i[2]+1u)*8u;
+    out[12]=((i[5]&63u)+1u)*160u; out[13]=(i[7]+1u)*4u;
+    out[16]=i[1]*10u; out[17]=(i[3]+1u)*8u;
+    out[18]=((i[6]&63u)+1u)*160u; out[19]=(i[8]+1u)*4u;
+    out[22]=(i[9]&63u)*400u; out[23]=i[10]*781u/100u;
+    out[34]=(out[2]>500) | ((out[6]!=0)<<1) | ((i[0]!=0)<<2) |
+        ((i[5]&0x40)>>3) | ((i[1]!=0)<<4) | ((i[6]&0x40)>>1) | (i[9]&0x40);
+}
+
+static unsigned write_status(WriteResult result)
+{
+    return result==WRITE_DONE ? 0 : result==WRITE_DEFERRED ? RTU_PENDING : 4;
+}
+
+static unsigned hw_write(const uint8_t *p)
+{
+    Config c=device.config;
+    uint16_t previous[35];
+    hw_words(&c,false,previous);
+    for (unsigned i=0;i<35;++i) {
+        unsigned v=word(p+2*i);
+        switch (i) {
+        case 2: c.hw_ov_mv=v; break;
+        case 3: c.hw_ov_ms=v; break;
+        case 4: c.hw_ov_release_mv=v; break;
+        case 5: c.hw_ov_release_ms=v; break;
+        case 6: c.hw_uv_mv=v; break;
+        case 7: c.hw_uv_ms=v; break;
+        case 8: c.hw_uv_release_mv=v; break;
+        case 9: c.hw_uv_release_ms=v; break;
+        case 10: c.hw_d1_a10=v; break;
+        case 11: c.hw_d1_ms=v; break;
+        case 12: c.hw_d2_a10=v; break;
+        case 13: c.hw_d2_ms=v; break;
+        case 16: c.hw_c1_a10=v; break;
+        case 17: c.hw_c1_ms=v; break;
+        case 18: c.hw_c2_a10=v; break;
+        case 19: c.hw_c2_ms=v; break;
+        case 22: c.hw_sc_a10=v; break;
+        case 23: c.hw_sc_us=v; break;
+        default: if (v!=previous[i]) {device.hw_error=2;return 3;}
+        }
+    }
+    if (!config_valid(&c)) {device.hw_error=2;return 3;}
+    unsigned result=write_status(device_set_config(&c));
+    if (result) return result;
+    if (!device.hw_applied) return device.hw_error==4 ? 4 : RTU_PENDING;
+    if (!device_refresh_hw()) return 4;
+    device.hw_error=0;
+    return 0;
+}
+
 static unsigned capacity_word(int64_t value) {return value>65535 ? 65535 : (unsigned)value;}
 static unsigned report(unsigned index)
 {
@@ -54,7 +127,7 @@ static unsigned report(unsigned index)
     case 54: return capacity_word(device.soc.state.remaining_uas/36000000);
     case 55: case 56: return capacity_word(c->capacity_dah*10ul);
     case 58: case 59: case 60: {
-        uint16_t active=index==60?device.control.latched:device.control.alarm[index-58];
+        uint16_t active=index==60?control_third(&device.control):device.control.alarm[index-58];
         static const uint8_t bits[]={0,1,2,3,4,5,6,8,7,9,13,10,12};
         unsigned result=0;
         for (unsigned i=0;i<LIMIT_COUNT;++i)
@@ -97,17 +170,17 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
         if (i<35 || i>=64) {
             uint16_t words[35];
             hw_words(c,i>=64,words);
-            v=i>=64 && !device.valid ? 0xffff:words[i%64];
+            v=i>=64 && !device.hw_applied ? 0xffff:words[i%64];
         } else {
             switch (i) {
-            case 35: v=0x7f; break;
-            case 36: v=device.configured && device.valid; break;
+            case 35: v=HW_REQUIRED; break;
+            case 36: v=device.configured; break;
             case 37: v=SHUNT_UOHM; break;
             case 38: v=c->cells; break;
             case 39: v=4; break;
             case 40: v=session->token!=0; break;
-            case 41: v=device.valid?1:0; break;
-            case 42: v=device.afe_fault?1:0; break;
+            case 41: v=device.hw_applied?1:device.hw_error==4?3:0; break;
+            case 42: v=device.hw_error; break;
             case 43: v=2; break;
             case 44: v=2000; break;
             case 45: v=8; break;
@@ -158,7 +231,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     case 0x2f17: v=((device.outputs.drive&3)==3) | (((device.outputs.drive>>2)==3)<<1); break;
     case 0xd115: v=(device.valid?0x400u | (device.configured?1u:0u) | (device.sample.fet<<2):0u) |
         (device.outputs.balance?0x1000:0); break;
-    case 0xd116: break;
+    case 0xd116: v=(device.control.hw_faults&SCD)?0x0002u:0u; break;
     default: return false;
     }
     *value=v;
@@ -171,8 +244,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     unsigned v=word(p);
     if (r==0x1005) {
         if (n!=1 || v>100) return 3;
-        SocWriteResult result=device_set_soc(v,ms);
-        return result==SOC_WRITE_DEFERRED ? RTU_PENDING : result==SOC_WRITE_DONE ? 0 : 4;
+        return write_status(device_set_soc(v,ms));
     }
     if (r==0x1102) return n!=1 || v!=0x000a ? 2 : device_request_shutdown(ms) ? 0 : 4;
     if ((r==0x2f12 || r==0x2f13) && n==1) {
@@ -187,7 +259,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     }
     if (r==0x2319) {
         if (n!=1 || v==UINT16_MAX) return 3;
-        return device_set_cycle(v)==SOC_WRITE_DONE?0:4;
+        return write_status(device_set_cycle(v));
     }
     if (r==0x2318 && n==1) c.capacity_dah=v;
     else if (r==0x2e18 && n==2) {c.full_mv=v; c.empty_mv=word(p+2);}
@@ -221,5 +293,5 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
             else {if (v>6553) return 3; c.sw[i].delay_ms=v*10;}
         }
     } else return 2;
-    return !config_valid(&c)?3:device_set_config(&c)?0:4;
+    return !config_valid(&c)?3:write_status(device_set_config(&c));
 }

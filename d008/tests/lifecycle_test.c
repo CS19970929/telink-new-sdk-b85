@@ -10,7 +10,9 @@
 #include <string.h>
 
 static uint8_t flash[0x10000];
-static uint8_t drive;
+static uint8_t drive, chip[0x80];
+static unsigned defer_programs, defer_erases;
+static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes;
 static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
@@ -35,6 +37,7 @@ bool nor_write(uint32_t at,const void *data,unsigned n)
     assert(at>=0x40000 && at+n<=0x50000 && n<=256-(at&255));
     assert(!busy_ota);
     if (deny_writes) return false;
+    if (defer_programs) {--defer_programs;store_deferred=true;return false;}
     ++flash_writes;
     if (at<0x42000) {
         wrote_config=true;
@@ -52,39 +55,58 @@ bool nor_erase(uint32_t at)
 {
     assert(at>=0x40000 && at+4096<=0x50000 && !(at&4095));
     if (deny_writes) return false;
-    if (connected) {store_deferred=true;return false;}
+    if (hold_erase || defer_erases) {
+        if (defer_erases) --defer_erases;
+        store_deferred=true;
+        return false;
+    }
     memset(flash+at-0x40000,255,4096);
     return true;
 }
 
 void dvc_bus_init(void) {}
-void afe_begin(const Config *c) {assert(config_valid(c));setup_steps=0;}
-AfeResult afe_setup_step(void)
+DvcStartupResult dvc_startup_off(DvcStartup *startup)
 {
-    if (!powered || fail_setup) return AFE_ERROR;
+    (void)startup;
+    if (!powered) return DVC_STARTUP_ERROR;
+    setup_steps=1;
     drive=0;
-    return ++setup_steps>=5?AFE_OK:AFE_WAIT;
+    return DVC_STARTUP_OK;
 }
-bool afe_setup_safe(void) {return setup_steps>=3;}
-bool afe_disable_outputs(uint32_t now) {(void)now;drive=0;return powered;}
-bool afe_confirm_off(uint32_t now) {return !fail_off && afe_disable_outputs(now);}
-bool afe_shutdown(void) {assert(!drive);++shutdown_count;return true;}
-bool afe_ack(uint8_t flags,uint8_t *remaining) {(void)flags;*remaining=0;return true;}
-bool afe_outputs(uint8_t requested,uint32_t balance,uint32_t now)
+bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 {
-    (void)balance;(void)now;
-    if (requested) assert(device.configured && !(device.config.factory_generation&1u) && !busy_ota);
-    drive=requested;
+    if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup)) return false;
+    if (reg==0 && n==7) {
+        memset(data,0,n);
+        data[0]=chip[0]; data[1]=0x50; data[6]=drive?3:0;
+    } else if (reg==6 && n==1) data[0]=drive?3:0;
+    else if (reg==0x0f && n==10) {
+        const uint8_t therm[]={0x46,0x50,0x27,0x10,0x27,0x10,0x27,0x10,0x27,0x10};
+        memcpy(data,therm,n);
+    } else if (reg>=0x1d && reg<0x4d) {
+        for (unsigned i=0;i<n;++i) data[i]=i%2?0:0x7d;
+    } else if (reg==0x7e) data[0]=0x9c;
+    else memcpy(data,chip+reg,n);
     return true;
 }
-AfeResult afe_sample(const Config *c,uint32_t now,Sample *s)
+bool dvc_write(uint8_t reg,const uint8_t *data,uint8_t n)
 {
-    (void)now;
-    if (!powered) return AFE_ERROR;
-    *s=(Sample){.min_mv=3200,.max_mv=3200,.sum_mv=3200u*c->cells,.fet=drive?3:0,
-                .temp_x10={650,650,650},.current_fresh=true};
-    for (unsigned i=0;i<c->cells;++i) s->mv[i]=3200;
-    return AFE_OK;
+    if (!powered) return false;
+    if (reg==0) chip[0]&=data[0];
+    else if (reg==1) {assert(!drive);++shutdown_count;}
+    else memcpy(chip+reg,data,n);
+    return true;
+}
+bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
+{
+    if (!powered) return false;
+    if (reg==0x51) {
+        if (value) assert(device.configured && !(device.config.factory_generation&1u) && !busy_ota);
+        drive=value;
+    }
+    chip[reg]=(chip[reg]&~mask)|(value&mask);
+    ++setup_steps;
+    return true;
 }
 
 void gpio_write(unsigned pin,unsigned value) {if (pin==GPIO_PC4 && !value) power_cut=true;}
@@ -108,7 +130,7 @@ static void run_for(unsigned duration)
 {
     uint32_t end=ms+duration;
     while (ms<end) {
-        ms+=50;
+        ms+=5;
         if (!(ms%200)) device_measure(ms*TICKS_PER_MS,ms);
         device_service(ms);
     }
@@ -150,6 +172,17 @@ static unsigned exchange(RtuSession *session,uint8_t *request,unsigned length,ui
     return size;
 }
 
+static unsigned wait_reply(RtuSession *session,uint8_t *request,unsigned length,uint8_t *response)
+{
+    for (unsigned i=0;i<120;++i) {
+        unsigned size=exchange(session,request,length,response);
+        if (size!=RTU_PENDING) return size;
+        run_for(10);
+    }
+    assert(0);
+    return 0;
+}
+
 static void protection_test(void)
 {
     RtuSession session={0};
@@ -159,17 +192,91 @@ static void protection_test(void)
         for (unsigned j=0;j<2;++j)
             assert(response[3+10*i+2*j] || response[4+10*i+2*j]);
 
-    /* Classic 每次写五个字。旧固件对合法软件组额外依赖硬件阈值与 Flash 时隙。 */
+    /* Classic 每次写五个字。软件欠压可独立于硬件欠压调整。 */
     uint8_t write_uv[]={1,0x10,0x21,5,0,5,10,0x0b,0xb8,0x0b,0x54,0x09,0xc3,0x0b,0x54,0,100,0,0};
-    assert(exchange(&session,write_uv,sizeof(write_uv),response)==5 && response[2]==3);
+    assert(exchange(&session,write_uv,sizeof(write_uv),response)==8);
     uint8_t write_delay[]={1,6,0x21,4,0,101,0,0};
     deny_writes=true;
     assert(exchange(&session,write_delay,sizeof(write_delay),response)==5 && response[2]==4);
     deny_writes=false;
-    assert(exchange(&session,write_delay,sizeof(write_delay),response)==8);
+    connected=true;
+    defer_programs=3;
+    assert(exchange(&session,write_delay,sizeof(write_delay),response)==RTU_PENDING);
+    assert(device.config.sw[OV].delay_ms==1000);
+    assert(wait_reply(&session,write_delay,sizeof(write_delay),response)==8);
+    assert(exchange(&session,read_all,sizeof(read_all),response)==135);
+    uint8_t before[130];
+    memcpy(before,response+3,sizeof(before));
+    unsigned writes=flash_writes;
+    defer_erases=1;
+    for (unsigned i=0;i<LIMIT_COUNT;++i) {
+        uint8_t block[]={1,16,0x21,i*5,0,5,10,0,0,0,0,0,0,0,0,0,0,0,0};
+        memcpy(block+7,before+10*i,10);
+        for (unsigned j=0;j<4;++j) {
+            uint8_t *at=block+7+2*j;
+            unsigned value=((unsigned)at[0]<<8)|at[1];
+            ++value;
+            at[0]=value>>8; at[1]=value;
+        }
+        ++block[16];
+        assert(wait_reply(&session,block,sizeof(block),response)==8);
+        uint8_t read_group[]={1,3,0x21,i*5,0,5,0,0};
+        assert(exchange(&session,read_group,sizeof(read_group),response)==15);
+        assert(!memcmp(block+7,response+3,10));
+    }
+    assert(flash_writes>writes && !defer_erases);
     Config saved;
-    assert(store_open_config(&saved,&device.config)==STORE_VALID && saved.sw[OV].delay_ms==1010);
-    puts("PASS protection baseline: production RTU, validation, persistence and 65-word defaults");
+    assert(store_open_config(&saved,&device.config)==STORE_VALID);
+    assert(saved.sw[OV].delay_ms==1020 && saved.sw[SOC_LOW].alarm1==21);
+
+    uint8_t open[]={1,0x42,1,'A','F','E','H',0,0};
+    assert(exchange(&session,open,sizeof(open),response)==13);
+    uint8_t token_hi=response[4], token_lo=response[5];
+    uint8_t read_hw[]={1,3,0x25,0,0,35,0,0};
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75);
+    uint8_t write_hw[79]={1,16,0x25,0,0,35,70};
+    memcpy(write_hw+7,response+3,70);
+    write_hw[7+2*4+1]--; /* COV 恢复与 SW 保持独立。 */
+    write_hw[7+2*11+1]=105; /* AFE 档位实际为 104 ms。 */
+    assert(exchange(&session,write_hw,sizeof(write_hw),response)==RTU_PENDING);
+    assert(!drive && !device.hw_applied);
+    assert(wait_reply(&session,write_hw,sizeof(write_hw),response)==8);
+    assert(device.hw_applied && device.config.hw_ov_release_mv==3549);
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && !memcmp(response+3,write_hw+7,70));
+    read_hw[3]=0x40;
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[4+2*11]==104);
+    assert(device.hw_profile.current[2]==12);
+
+    write_hw[7+2*34+1]&=(uint8_t)~0x40u;
+    assert(exchange(&session,write_hw,sizeof(write_hw),response)==5 && response[2]==3);
+    write_hw[7+2*34+1]|=0x40;
+    write_hw[7+2*23+1]=0x10;
+    write_hw[7+2*23]=1;
+    unsigned crc=rtu_crc(write_hw,sizeof(write_hw)-2);
+    write_hw[77]=crc; write_hw[78]=crc>>8;
+    for (unsigned offset=0;offset<sizeof(write_hw);offset+=11) {
+        unsigned len=sizeof(write_hw)-offset;
+        if (len>11) len=11;
+        uint8_t part[20]={1,0x42,5,token_hi,token_lo,offset,len};
+        memcpy(part+7,write_hw+offset,len);
+        assert(exchange(&session,part,len+9,response)==9 && response[6]==offset+len);
+    }
+    uint8_t commit[]={1,0x42,6,token_hi,token_lo,0,0};
+    run_for(300);
+    fail_setup=true;
+    assert(wait_reply(&session,commit,sizeof(commit),response)==6 && response[3]==4);
+    assert(!drive && device.config.hw_sc_us==272 && !device.hw_applied);
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]==255 && response[4]==255);
+    fail_setup=false;
+    run_for(6000);
+    assert(device.hw_applied && drive==15);
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && chip[0x63]==34);
+    assert(!device.hw_error && response[3+2*23]==1 && response[4+2*23]==9);
+
+    chip[0x63]^=1; /* 芯片实际内容偏离时不能继续报告数学量化值。 */
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]==255);
+    assert(!device.hw_applied && !drive);
+    puts("PASS protection: all software groups, deferred NOR, direct and fragmented hardware writes, real register readback");
 }
 
 int main(int argc,char **argv)
@@ -220,7 +327,7 @@ int main(int argc,char **argv)
     Config c=device.config;
     c.capacity_dah=300;
     fail_verify=true;
-    assert(!device_set_config(&c) && !device.configured && !drive);
+    assert(device_set_config(&c)==WRITE_FAILED && !device.configured && !drive);
     run_for(6500);
     assert(device.configured && device.valid && drive==15 && device.config.capacity_dah==300);
     assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75600000000LL);
@@ -228,7 +335,9 @@ int main(int argc,char **argv)
     c=device.config;
     c.hw_sc_a10=5600;
     fail_setup=true;
-    assert(!device_set_config(&c) && !device.valid && !drive && device.config.hw_sc_a10==5600);
+    assert(device_set_config(&c)==WRITE_DONE && !device.valid && !drive && device.config.hw_sc_a10==5600);
+    run_for(300);
+    assert(!device.hw_applied && device.hw_error==4 && !drive);
     fail_setup=false;
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);

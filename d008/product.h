@@ -22,6 +22,7 @@ typedef struct {
     uint16_t hw_ov_mv, hw_uv_mv, hw_ov_ms, hw_uv_ms;
     uint16_t hw_d1_a10, hw_c1_a10, hw_d2_a10, hw_c2_a10, hw_sc_a10;
     uint16_t hw_d1_ms, hw_c1_ms, hw_d2_ms, hw_c2_ms, hw_sc_us;
+    uint16_t hw_ov_release_mv, hw_ov_release_ms, hw_uv_release_mv, hw_uv_release_ms;
     uint16_t balance_on, balance_mv, balance_start_mv, balance_stop_mv;
     int32_t offset_ma, gain_ppm;
     uint8_t sn[32];

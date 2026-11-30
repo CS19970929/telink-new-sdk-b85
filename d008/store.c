@@ -188,14 +188,15 @@ static bool recycle_sector(Journal *j,unsigned sector,uint32_t address)
     return true;
 }
 
-bool store_prepare_soc_space(void)
+bool store_prepare_space(Domain d)
 {
     store_deferred=false;
-    Journal *j=&journal[SOC_DATA];
-    if (!j->ready || j->next[0]<SECTOR || j->next[1]<SECTOR) return true;
-    /* 空闲且无 BLE 连接时周转旧扇区，最新检查点所在扇区继续保留。 */
-    unsigned spare=j->latest<base[SOC_DATA]+SECTOR;
-    return recycle_sector(j,spare,base[SOC_DATA]+spare*SECTOR);
+    if (d!=CONFIG_DATA && d!=SOC_DATA) return false;
+    Journal *j=&journal[d];
+    if (!j->ready || j->next[0]<SECTOR || j->next[1]<SECTOR || !j->latest) return true;
+    /* 两个区用满后，保留最后有效记录，空闲时提前周转旧扇区。 */
+    unsigned spare=j->latest<base[d]+SECTOR;
+    return recycle_sector(j,spare,base[d]+spare*SECTOR);
 }
 
 bool store_append(Domain d,const void *data,unsigned size)

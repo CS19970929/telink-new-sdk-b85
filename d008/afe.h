@@ -2,6 +2,10 @@
 #include "product.h"
 
 typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR } AfeResult;
+typedef struct {
+    uint8_t current[11], voltage[4];
+} AfeProfile;
+bool afe_read_profile(const Config *c,AfeProfile *out);
 void afe_begin(const Config *config);
 AfeResult afe_setup_step(void);
 bool afe_setup_safe(void);

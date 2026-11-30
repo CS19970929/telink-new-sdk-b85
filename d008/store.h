@@ -1,7 +1,7 @@
 #pragma once
 #include "soc.h"
 typedef enum { CONFIG_DATA, SOC_DATA, EVENT_DATA, DOMAIN_COUNT } Domain;
-enum { CONFIG_FORMAT_VERSION=2, SOC_FORMAT_VERSION=2, LOG_FORMAT_VERSION=2 };
+enum { CONFIG_FORMAT_VERSION=3, SOC_FORMAT_VERSION=2, LOG_FORMAT_VERSION=2 };
 typedef enum { STORE_BAD, STORE_BLANK, STORE_VALID, STORE_CONFLICT, STORE_IO_ERROR } StoreResult;
 StoreResult store_open(Domain domain, void *latest, unsigned size);
 StoreResult store_open_config(Config *latest, const Config *assembly);
@@ -9,7 +9,7 @@ bool store_available(Domain domain);
 /* 同步调用的暂缓原因由 NOR 端报告，主循环下次再试。 */
 extern bool store_deferred;
 bool store_append(Domain domain, const void *data, unsigned size);
-bool store_prepare_soc_space(void);
+bool store_prepare_space(Domain domain);
 enum { LOG_PAYLOAD_BYTES=14 };
 StoreResult store_open_log(void);
 bool store_log_append(uint16_t event);

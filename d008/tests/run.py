@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = {"meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"], "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"], "commands": ["rtu", "registers", "product", "soc", "meter"], "wide": ["sdk/wide"], "policy": ["product"], "lifecycle": ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu"], "storage": ["store", "product"], "history": ["history"],
+CASES = {"meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"], "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"], "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"], "policy": ["product"], "lifecycle": ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"], "storage": ["store", "product"], "history": ["history"],
          "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"]}
 
 def main():

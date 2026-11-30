@@ -41,6 +41,30 @@ static uint8_t voltage_delay(uint16_t ms)
     return ms < 1000 ? (ms-200)/100 : 7+ms/1000;
 }
 
+static AfeProfile protection_encode(const Config *c)
+{
+    uint16_t ov=c->hw_ov_mv-500, uv=c->hw_uv_mv;
+    return (AfeProfile) {
+        {c->hw_d1_a10/10,c->hw_c1_a10/10,c->hw_d1_ms/8-1,c->hw_c1_ms/8-1,0,
+         0x40 | (c->hw_d2_a10/160-1),0x40 | (c->hw_c2_a10/160-1),
+         c->hw_d2_ms/4-1,c->hw_c2_ms/4-1,0x40 | (c->hw_sc_a10/400),c->hw_sc_us*100u/781u},
+        {ov>>4,(ov<<4)|voltage_delay(c->hw_ov_ms),uv>>4,(uv<<4)|voltage_delay(c->hw_uv_ms)}
+    };
+}
+
+bool afe_read_profile(const Config *c,AfeProfile *out)
+{
+    AfeProfile actual, expected=protection_encode(c);
+    if (!dvc_read(0x59,actual.current,sizeof(actual.current)) ||
+        !dvc_read(0x70,actual.voltage,sizeof(actual.voltage))) return false;
+    const uint8_t masks[]={255,255,255,255,0,0x7f,0x7f,255,255,0x7f,255};
+    for (unsigned i=0;i<sizeof(masks);++i)
+        if ((actual.current[i]^expected.current[i])&masks[i]) return false;
+    if (memcmp(actual.voltage,expected.voltage,sizeof(actual.voltage))) return false;
+    *out=actual;
+    return true;
+}
+
 void afe_begin(const Config *config)
 {
     setup = config; setup_index = 0; seen = progress = 0;
@@ -54,13 +78,13 @@ AfeResult afe_setup_step(void)
     if (!setup || !config_valid(setup)) return AFE_ERROR;
     const Config *c = setup;
     uint32_t absent = 0xffffffu & ~((1u << c->cells)-1u);
-    uint16_t ov = c->hw_ov_mv - 500;
-    uint16_t uv = c->hw_uv_mv;
+    AfeProfile hw=protection_encode(c);
+    const uint8_t *i=hw.current, *v=hw.voltage;
     struct Setting { uint8_t reg, value, writable; };
     const struct Setting settings[] = {
         {0x51,0,0xff},
         /* 双关确认后优先退出复位默认短路配置，保留 SCDE 和 SCD 锁存。 */
-        {0x62,0x40 | (c->hw_sc_a10/400),0x7f}, {0x63,c->hw_sc_us*100u/781u,0xff},
+        {0x62,i[9],0x7f}, {0x63,i[10],0xff},
         {0x67,0,0xff}, {0x68,0,0xff}, {0x69,0,0xff},
         {0x77,0xc4,0xe7}, /* 4 s 看门狗，保留 V3P3 供电。 */
         {0x53,0x50,0xff}, {0x54,0x78,0xff}, {0x66,2,0xff},
@@ -68,12 +92,9 @@ AfeResult afe_setup_step(void)
         {0x75,0x7f,0xff}, {0x55,0x88,0x8d},
         {0x6a,absent >> 16,0xff}, {0x6b,absent >> 8,0xff}, {0x6c,absent,0xff},
         {0x6d,0x28,0x3f}, {0x6e,0xc1,0xf3},
-        {0x70,ov >> 4,0xff}, {0x71,(ov << 4) | voltage_delay(c->hw_ov_ms),0xff},
-        {0x72,uv >> 4,0xff}, {0x73,(uv << 4) | voltage_delay(c->hw_uv_ms),0xff},
-        {0x59,c->hw_d1_a10/10,0xff}, {0x5a,c->hw_c1_a10/10,0xff},
-        {0x5b,c->hw_d1_ms/8-1,0xff}, {0x5c,c->hw_c1_ms/8-1,0xff},
-        {0x5e,0x40 | (c->hw_d2_a10/160-1),0x7f}, {0x5f,0x40 | (c->hw_c2_a10/160-1),0x7f},
-        {0x60,c->hw_d2_ms/4-1,0xff}, {0x61,c->hw_c2_ms/4-1,0xff}
+        {0x70,v[0],0xff}, {0x71,v[1],0xff}, {0x72,v[2],0xff}, {0x73,v[3],0xff},
+        {0x59,i[0],0xff}, {0x5a,i[1],0xff}, {0x5b,i[2],0xff}, {0x5c,i[3],0xff},
+        {0x5e,i[5],0x7f}, {0x5f,i[6],0x7f}, {0x60,i[7],0xff}, {0x61,i[8],0xff}
     };
     if (setup_index < sizeof(settings)/sizeof(settings[0])) {
         const struct Setting *s = &settings[setup_index];

@@ -1,21 +1,31 @@
 #include "control.h"
 
 #define BIT_OF(i) (1u << (i))
-enum { COV = 0x40, CUV = 0x20, OCD = 0x14, OCC = 0x0a, SCD = 1, IWT = 0x80 };
-enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, CURRENT_ALARMS = OCD|OCC|SCD };
+enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
 
 void control_gap(Control *p)
 {
     p->pending[0]=p->pending[1]=p->pending[2]=0;
     p->alarm[0]=p->alarm[1]=0;
     p->load_seen=false;
+    p->voltage_recovering=0;
     p->balance = 0;
 }
 
 void control_acknowledged(Control *p, uint8_t ack, uint8_t alarms)
 {
     /* 重配可能清掉 AFE 的易失告警。只在获得恢复证据并读回后释放锁存。 */
-    p->current_faults = (p->current_faults & ~ack) | (alarms & CURRENT_ALARMS);
+    p->hw_faults = (p->hw_faults & ~ack) | (alarms & HW_ALARMS);
+}
+
+uint16_t control_third(const Control *p)
+{
+    uint16_t flags=p->latched;
+    if (p->hw_faults&COV) flags|=BIT_OF(OV);
+    if (p->hw_faults&CUV) flags|=BIT_OF(UV);
+    if (p->hw_faults&OCC) flags|=BIT_OF(CHARGE_OC);
+    if (p->hw_faults&(OCD|SCD)) flags|=BIT_OF(DISCHARGE_OC);
+    return flags;
 }
 
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
@@ -28,8 +38,8 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         s->max_mv,s->min_mv,(int32_t)s->sum_mv/10,(int32_t)s->sum_mv/10,
         -s->ma/100,s->ma/100,hot,cold,hot,cold,s->temp_x10[NTC_MOS],s->max_mv-s->min_mv
     };
-    p->current_faults |= s->alarms & CURRENT_ALARMS;
-    uint8_t alarms = s->alarms | p->current_faults;
+    p->hw_faults |= s->alarms & HW_ALARMS;
+    uint8_t alarms = s->alarms | p->hw_faults;
     bool reverse_charge = current_qualified && s->ma < -REVERSE_MA;
     bool reverse_discharge = current_qualified && s->ma > REVERSE_MA;
     if (load_removed && current_qualified && !(s->fet & DISCHARGE) &&
@@ -61,13 +71,25 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
             }
         }
     }
-    if (s->max_mv <= c->sw[OV].release) out.ack |= COV;
-    if (s->min_mv >= c->sw[UV].release) out.ack |= CUV;
+    const uint8_t voltage_flags[]={COV,CUV};
+    const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
+    const uint16_t recover_ms[]={c->hw_ov_release_ms,c->hw_uv_release_ms};
+    for (unsigned i=0;i<2;++i) {
+        unsigned flag=voltage_flags[i];
+        if (!(alarms&flag) || !recovered[i]) p->voltage_recovering&=~flag;
+        else {
+            if (!(p->voltage_recovering&flag)) {
+                p->voltage_recovering|=flag;
+                p->voltage_since[i]=ms;
+            }
+            if (ms-p->voltage_since[i]>=recover_ms[i]) out.ack|=flag;
+        }
+    }
     if (current_fresh && (reverse_charge || released)) out.ack |= OCD|SCD;
     if (current_fresh && reverse_discharge) out.ack |= OCC;
     out.ack &= alarms;
-    out.full_trip = (alarms & COV) || (p->latched & BIT_OF(OV));
-    out.empty_trip = (alarms & CUV) || (p->latched & BIT_OF(UV));
+    out.full_trip = (alarms & COV) || (p->latched & (BIT_OF(OV)|BIT_OF(PACK_OV)));
+    out.empty_trip = (alarms & CUV) || (p->latched & (BIT_OF(UV)|BIT_OF(PACK_UV)));
 
     const unsigned charge_faults = BIT_OF(OV)|BIT_OF(PACK_OV)|BIT_OF(CHARGE_OC)|
         BIT_OF(CHARGE_HOT)|BIT_OF(CHARGE_COLD);

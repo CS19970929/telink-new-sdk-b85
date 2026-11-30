@@ -174,6 +174,17 @@ int main(void)
     assert(!low.alarm[0] && !low.alarm[1] && !low.latched);
     software_protection(&config);
     short_circuit_recovery(&config);
+    Control hw={0};
+    healthy.alarms=CUV|COV|OCC|OCD|SCD;
+    assert(control_sample(&hw,&config,&healthy,0,3,true,false).ack==0);
+    assert((control_third(&hw)&0x33)==0x33);
+    control_gap(&hw);
+    healthy.alarms=0;
+    assert(control_sample(&hw,&config,&healthy,200,3,true,false).ack==0);
+    assert(control_sample(&hw,&config,&healthy,1199,3,true,false).ack==0);
+    assert(control_sample(&hw,&config,&healthy,1200,3,true,false).ack==(CUV|COV));
+    control_acknowledged(&hw,CUV|COV,CUV);
+    assert((control_third(&hw)&0x33)==0x32);
     puts("PASS protection: normal drive, explicit off, reverse expiry, OV and SCD readback");
     return 0;
 }

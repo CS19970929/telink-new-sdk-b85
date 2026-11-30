@@ -28,6 +28,9 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     c->sw[SOC_LOW] = (Limit){20,10,5,11,1000};
     c->hw_ov_mv = nmc ? 4200 : 3750; c->hw_uv_mv = nmc ? 3000 : 2500;
     c->hw_ov_ms = c->hw_uv_ms = 1000;
+    c->hw_ov_release_mv = nmc ? 4100 : 3550;
+    c->hw_uv_release_mv = nmc ? 3100 : 2900;
+    c->hw_ov_release_ms = c->hw_uv_release_ms = 1000;
     c->hw_d1_a10 = 1500; c->hw_c1_a10 = 600;
     c->hw_d2_a10 = 3000; c->hw_c2_a10 = 800;
     /* 铁锂沿用旧 D008 的 150 mV。分流电阻标称 250 µΩ。 */
@@ -72,16 +75,19 @@ bool config_valid(const Config *c)
         c->sw[PACK_OV].trip > c->cells * (c->nmc ? 430u : 370u) ||
         c->sw[PACK_UV].trip < c->cells * 150u) return false;
     if (c->sw[SOC_LOW].alarm1>100 || c->sw[SOC_LOW].release>100) return false;
-    return in_range(c->hw_ov_mv, c->sw[OV].trip, 4595) &&
-        in_range(c->hw_uv_mv, 1500, c->sw[UV].trip) &&
+    return in_range(c->hw_ov_mv, 1501, 4595) &&
+        in_range(c->hw_uv_mv, 1500, 4095) &&
+        c->hw_uv_release_mv < c->hw_ov_release_mv &&
+        c->hw_ov_release_mv < c->hw_ov_mv && c->hw_uv_release_mv > c->hw_uv_mv &&
+        c->hw_ov_release_ms && c->hw_uv_release_ms &&
         in_range(c->hw_ov_ms, 200, 8000) && in_range(c->hw_uv_ms, 200, 8000) &&
         in_range(c->hw_d1_a10, 10, 2550) && in_range(c->hw_c1_a10, 10, 2550) &&
         in_range(c->hw_d2_a10, 160, 10240) && in_range(c->hw_c2_a10, 160, 10240) &&
         in_range(c->hw_sc_a10, 400, 25200) && in_range(c->hw_sc_us, 8, 1992) &&
         in_range(c->hw_d1_ms, 8, 2048) && in_range(c->hw_c1_ms, 8, 2048) &&
         in_range(c->hw_d2_ms, 4, 1024) && in_range(c->hw_c2_ms, 4, 1024) &&
-        c->balance_on <= 1 && in_range(c->balance_mv, c->empty_mv, c->hw_ov_mv) &&
-        c->balance_start_mv > c->balance_stop_mv && c->balance_start_mv < 1000;
+        c->balance_on <= 1 && in_range(c->balance_mv, 1000, 4500) &&
+        c->balance_start_mv > c->balance_stop_mv && c->balance_start_mv <= 1000;
 }
 
 static const struct {
@@ -118,4 +124,4 @@ bool config_apply_updates(Config *c)
 }
 
 /* 结构体直接编码，主机和 TC32 使用同一显式布局。 */
-typedef char ConfigLayout[(sizeof(Config)==264 && offsetof(Config,update_id)==216) ? 1 : -1];
+typedef char ConfigLayout[(sizeof(Config)==272 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==224) ? 1 : -1];
