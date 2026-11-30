@@ -1,4 +1,5 @@
 #include "../device.h"
+#include "../registers.h"
 #include "../link.h"
 #include "../afe.h"
 #include "../dvc_bus.h"
@@ -15,6 +16,7 @@ static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off;
 static bool wrote_config, write_before_setup;
+uint8_t device_address[6];
 
 bool nor_read(uint32_t at,void *data,unsigned n)
 {
@@ -138,6 +140,38 @@ static void seed_flash(bool restart)
     wrote_config=write_before_setup=false;
 }
 
+static unsigned exchange(RtuSession *session,uint8_t *request,unsigned length,uint8_t *response)
+{
+    uint16_t crc=rtu_crc(request,length-2);
+    request[length-2]=(uint8_t)crc;
+    request[length-1]=crc>>8;
+    unsigned size=rtu_channel(session,request,length,response,ms);
+    if (size && size!=RTU_PENDING) assert(!rtu_crc(response,size));
+    return size;
+}
+
+static void protection_test(void)
+{
+    RtuSession session={0};
+    uint8_t response[256], read_all[]={1,3,0x21,0,0,65,0,0};
+    assert(exchange(&session,read_all,sizeof(read_all),response)==135);
+    for (unsigned i=0;i<LIMIT_COUNT;++i)
+        for (unsigned j=0;j<2;++j)
+            assert(response[3+10*i+2*j] || response[4+10*i+2*j]);
+
+    /* Classic 每次写五个字。旧固件对合法软件组额外依赖硬件阈值与 Flash 时隙。 */
+    uint8_t write_uv[]={1,0x10,0x21,5,0,5,10,0x0b,0xb8,0x0b,0x54,0x09,0xc3,0x0b,0x54,0,100,0,0};
+    assert(exchange(&session,write_uv,sizeof(write_uv),response)==5 && response[2]==3);
+    uint8_t write_delay[]={1,6,0x21,4,0,101,0,0};
+    deny_writes=true;
+    assert(exchange(&session,write_delay,sizeof(write_delay),response)==5 && response[2]==4);
+    deny_writes=false;
+    assert(exchange(&session,write_delay,sizeof(write_delay),response)==8);
+    Config saved;
+    assert(store_open_config(&saved,&device.config)==STORE_VALID && saved.sw[OV].delay_ms==1010);
+    puts("PASS protection baseline: production RTU, validation, persistence and 65-word defaults");
+}
+
 int main(int argc,char **argv)
 {
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
@@ -170,6 +204,8 @@ int main(int argc,char **argv)
     assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
     uint16_t event=0;
     assert(store_events()>=2 && store_event_at(store_events()-1,&event) && event==0x55ab);
+
+    if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
         assert(device_restore(RESET_FACTORY,ms));
