@@ -8,7 +8,7 @@
 static uint8_t status, alarm, clear_mask, fet_status, cadc_ctrl, watchdog;
 static int32_t test_cc2;
 static uint32_t setup_ms;
-static unsigned camz_writes;
+static unsigned camz_writes, status_reads;
 static bool camz_stuck;
 static uint8_t first_settings[4], sc_setting=0x40;
 static unsigned settings_written, alarm_writes, scd_disables;
@@ -28,6 +28,9 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
         data[1]=status;
         uint32_t bits=(uint32_t)test_cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet_status;
+    } else if (reg==0x01 && length==1) {
+        ++status_reads;
+        data[0]=status;
     } else if (reg==0x55 && length==1) data[0]=cadc_ctrl;
     else if (reg==0x77 && length==1) data[0]=watchdog;
     else if (reg==0 && length==1) {
@@ -108,6 +111,37 @@ static AfeResult complete_setup(void)
     AfeResult result=AFE_WAIT;
     for (unsigned i=0;i<40 && result==AFE_WAIT;++i) result=setup_step();
     return result;
+}
+
+static void charger_wake(const Config *config)
+{
+    unsigned previous_camz=camz_writes;
+    test_cc2=-2400;
+    status=0x80; /* PD 已置位，CC2/VADC 尚未就绪。 */
+    afe_begin(config,true);
+    assert(complete_setup()==AFE_OK && camz_writes==previous_camz);
+    Sample sample;
+    assert(afe_sample(config,0,&sample)==AFE_WAIT);
+    status=0xc0;
+    assert(afe_sample(config,200,&sample)==AFE_WAIT);
+    status=0x90;
+    assert(afe_sample(config,400,&sample)==AFE_OK);
+    assert(sample.current_fresh && sample.calibrated_ma==-3000 && (sample.alarms&SCD));
+
+    /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
+    status=0x50;
+    unsigned initial_reads=status_reads;
+    afe_begin(config,true);
+    for (unsigned i=0;i<40 && status_reads==initial_reads;++i) assert(setup_step()==AFE_WAIT);
+    assert(status_reads==initial_reads+1);
+    status=0x80;
+    assert(setup_step()==AFE_OK && camz_writes==previous_camz);
+
+    failed_block=0x01;
+    afe_begin(config,true);
+    assert(complete_setup()==AFE_ERROR && camz_writes==previous_camz);
+    failed_block=0xff;
+    test_cc2=0;
 }
 
 int main(void)
@@ -214,6 +248,7 @@ int main(void)
     assert(afe_sample(&config,4100,&s)==AFE_ERROR);
     watchdog=0xc0;
     assert(afe_sample(&config,4150,&s)==AFE_UNSAFE);
+    charger_wake(&config);
     status=0x50;
     test_cc2=2400;
     afe_begin(&config,true);
@@ -222,7 +257,10 @@ int main(void)
     camz_stuck=true;
     afe_begin(&config,true);
     AfeResult result=AFE_WAIT;
-    for (unsigned i=0;i<120 && result==AFE_WAIT;++i) result=setup_step();
+    for (unsigned i=0;i<120 && result==AFE_WAIT;++i) {
+        result=setup_step();
+        if (camz_writes==2) status=0xd0; /* CAMZ 已触发，接入充电器也须核验校零结果。 */
+    }
     assert(result==AFE_ERROR && camz_writes==2);
 
     uint8_t remaining=0;
@@ -232,6 +270,6 @@ int main(void)
     assert(afe_ack(1,&remaining) && remaining==0x40);
     alarm_read_ok=false;
     assert(!afe_ack(1,&remaining));
-    puts("PASS AFE: reset SCD cleanup, four FET feedback, genuine latch preservation, ADC freshness and W0C");
+    puts("PASS AFE: charger wake, CAMZ, reset SCD cleanup, FET feedback, ADC freshness and W0C");
     return 0;
 }

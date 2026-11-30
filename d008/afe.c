@@ -2,7 +2,7 @@
 #include "dvc_bus.h"
 #include <string.h>
 
-enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE,
+enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x80,
        WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7,
        FET_FEEDBACK_MASK=0x0f, ALARM_SCD=0x01,
        SCD_REG=0x62, SCD_DELAY_REG=0x63, SCD_ENABLE=0x40,
@@ -91,6 +91,8 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
     uint8_t data[7], ctrl, status;
     if (zero_stage==ZERO_IDLE) {
         if (!dvc_read(0x06,data,1) || (data[0]&FET_FEEDBACK_MASK) || !dvc_read(0x01,&status,1)) return AFE_ERROR;
+        /* 0x01.PD 检测到充电器时跳过手动校零，常规采样仍须取得新转换。 */
+        if (status&STATUS_PD) return AFE_OK;
         zero_started_ms=zero_poll_ms=ms;
         zero_stage=ZERO_BEFORE;
         return AFE_WAIT;
@@ -106,6 +108,7 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
         return AFE_WAIT;
     }
     if (!dvc_read(0,data,sizeof(data)) || (data[6]&FET_FEEDBACK_MASK)) return AFE_ERROR;
+    if (zero_stage==ZERO_BEFORE && (data[1]&STATUS_PD)) return AFE_OK;
     if (!(data[1]&CC2_DONE)) return AFE_WAIT;
     int32_t ma=calibrated_current(c,raw_current(data));
     if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_ERROR;
@@ -121,7 +124,6 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
         zero_stage=ZERO_SECOND;
     } else {
         if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA) return AFE_ERROR;
-        zero_checked=true;
         return AFE_OK;
     }
     return AFE_WAIT;
@@ -196,6 +198,7 @@ AfeResult afe_setup_step(uint32_t ms)
     if (!dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) || !dvc_read(0x7e,&trim,1) ||
         !dvc_read(0x01,&status,1)) return AFE_ERROR;
     rpu = 6800u + trim*25u;
+    zero_checked=true;
     /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
     drive_cache = 0; balance_cache = 0; outputs_known = true;
     return AFE_OK;
