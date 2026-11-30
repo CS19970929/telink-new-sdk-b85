@@ -64,6 +64,12 @@ int main(void)
     assert(register_read(&session,0xd03a,&value) && value==1u);
     assert(register_read(&session,0xd03b,&value) && value==(1u<<12));
     assert(register_read(&session,0xd03c,&value) && value==(1u<<13));
+    assert(register_read(&session,0xd035,&value) && value==UINT16_MAX);
+    soc_manual(&device.soc,&device.config,50,0);
+    soc_set_cycles(&device.soc,&device.config,800);
+    assert(register_read(&session,0xd035,&value) && value==80);
+    assert(register_read(&session,0xd037,&value) && value==2000);
+    assert(register_read(&session,0xd038,&value) && value==2000);
 
     uint8_t build[]={1,3,0x2a,0,0,24,0,0};
     assert(request(&session,build,6,reply,0)==53 && reply[2]==48 && rtu_crc(reply,53)==0);

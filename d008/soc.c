@@ -45,6 +45,16 @@ uint16_t soc_cycles(const Soc *p,const Config *c)
     return cycles>=UINT16_MAX?UINT16_MAX-1:(uint16_t)cycles;
 }
 
+uint16_t soc_soh(const Soc *p,const Config *c)
+{
+    uint16_t cycles=soc_cycles(p,c);
+    if (cycles==UINT16_MAX) return UINT16_MAX;
+    if (cycles<=80) return 100;
+    if (cycles>=800) return 80;
+    if (cycles<=500) return 100u-(uint32_t)(cycles-80)*10u/420u;
+    return 90u-(uint32_t)(cycles-500)*10u/300u;
+}
+
 void soc_set_cycles(Soc *p,const Config *c,unsigned cycles)
 {
     p->discharged_uas=(uint64_t)capacity(c)*cycles;

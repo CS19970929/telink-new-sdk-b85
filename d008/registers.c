@@ -122,7 +122,7 @@ static unsigned report(unsigned index)
     case 50: return ok && s->ma<0 ? -s->ma/100:0;
     case 51: return ok && s->ma>0 ? s->ma/100:0;
     case 52: return device.soc.state.percent;
-    case 53: return UINT16_MAX;
+    case 53: return soc_soh(&device.soc,c);
     case 57: return soc_cycles(&device.soc,c);
     case 54: return capacity_word(device.soc.state.remaining_uas/36000000);
     case 55: case 56: return capacity_word(c->capacity_dah*10ul);

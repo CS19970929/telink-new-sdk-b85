@@ -28,6 +28,7 @@ SocSnapshot soc_snapshot(const Soc *soc,const Config *c);
 bool soc_restore(Soc *soc,const Config *c,const SocSnapshot *snapshot);
 void soc_resize(Soc *soc,unsigned previous_capacity,unsigned capacity);
 uint16_t soc_cycles(const Soc *soc,const Config *c);
+uint16_t soc_soh(const Soc *soc,const Config *c);
 void soc_set_cycles(Soc *soc,const Config *c,unsigned cycles);
 unsigned soc_estimate(const Config *c,const Sample *s);
 unsigned soc_percent(const Soc *soc,const Config *c);

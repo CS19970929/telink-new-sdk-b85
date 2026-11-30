@@ -102,7 +102,14 @@ int main(void)
     startup=(Sample){.min_mv=3750,.max_mv=3750,.sum_mv=20*3750};
     assert(soc_estimate(&nmc,&startup)==50);
     Soc p={0};
+    assert(soc_soh(&p,&c)==UINT16_MAX);
     soc_manual(&p,&c,80,0);
+    const uint16_t cycles[]={0,80,81,290,499,500,501,650,799,800,65534};
+    const uint16_t health[]={100,100,100,95,91,90,90,85,81,80,80};
+    for (unsigned i=0;i<sizeof(cycles)/sizeof(*cycles);++i) {
+        soc_set_cycles(&p,&c,cycles[i]);
+        assert(soc_soh(&p,&c)==health[i] && p.state.percent==80);
+    }
     p.state.remaining_uas+=1000000;
     p.soc_id=3; p.cycle_id=2;
     soc_set_cycles(&p,&c,7);
