@@ -36,12 +36,12 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     if (cold > hot) {uint16_t tmp = cold; cold = hot; hot = tmp;}
     int32_t value[SOC_LOW] = {
         s->max_mv,s->min_mv,(int32_t)s->sum_mv/10,(int32_t)s->sum_mv/10,
-        -s->ma/100,s->ma/100,hot,cold,hot,cold,s->temp_x10[NTC_MOS],s->max_mv-s->min_mv
+        -s->calibrated_ma/100,s->calibrated_ma/100,hot,cold,hot,cold,s->temp_x10[NTC_MOS],s->max_mv-s->min_mv
     };
     p->hw_faults |= s->alarms & HW_ALARMS;
     uint8_t alarms = s->alarms | p->hw_faults;
-    bool reverse_charge = current_qualified && s->ma < -REVERSE_MA;
-    bool reverse_discharge = current_qualified && s->ma > REVERSE_MA;
+    bool reverse_charge = current_qualified && s->calibrated_ma < -REVERSE_MA;
+    bool reverse_discharge = current_qualified && s->calibrated_ma > REVERSE_MA;
     if (load_removed && current_qualified && !(s->fet & DISCHARGE) &&
         !reverse_charge && !reverse_discharge) {
         if (!p->load_seen) {p->load_seen = true; p->load_since = ms;}
@@ -112,7 +112,7 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
 
     if (hot >= 1000 || s->temp_x10[NTC_MOS] >= 1000) p->balance_hot = true;
     if (hot <= 900 && s->temp_x10[NTC_MOS] <= 900) p->balance_hot = false;
-    if (c->balance_on && reverse_charge && chg && !common && !p->balance_hot) {
+    if (c->balance_on && s->ma<0 && chg && !common && !p->balance_hot) {
         /* 每次选最高的四个合格通道，已开启的通道允许压差回差。 */
         for (unsigned slot = 0; slot < 4; ++slot) {
             unsigned best = c->cells;

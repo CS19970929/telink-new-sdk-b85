@@ -6,8 +6,8 @@ typedef struct {
     uint8_t current[11], voltage[4];
 } AfeProfile;
 bool afe_read_profile(const Config *c,AfeProfile *out);
-void afe_begin(const Config *config);
-AfeResult afe_setup_step(void);
+void afe_begin(const Config *config,bool recalibrate);
+AfeResult afe_setup_step(uint32_t ms);
 bool afe_setup_safe(void);
 bool afe_confirm_off(uint32_t ms);
 AfeResult afe_sample(const Config *config, uint32_t ms, Sample *out);

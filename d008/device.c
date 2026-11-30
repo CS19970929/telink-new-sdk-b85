@@ -38,12 +38,12 @@ static bool factory_pending(void)
     return device.config.factory_generation&1u;
 }
 
-static void begin_setup(void)
+static void begin_setup(bool recalibrate)
 {
     mode=SETUP; device.valid=device.hw_applied=false; config_holding=false;
     previous_good=current_seen=soc_resting=false;
     control_gap(&device.control);
-    afe_begin(&device.config);
+    afe_begin(&device.config,recalibrate);
 }
 
 static void restore_soc(void)
@@ -88,7 +88,7 @@ void device_init(void)
     boot_storage_pending=init_storage_pending;
     if (init_storage_pending) bls_ll_setAdvEnable(BLC_ADV_DISABLE);
     gpio_write(GPIO_PD7,1); dvc_bus_init();
-    begin_setup();
+    begin_setup(true);
 }
 
 static WriteResult save_soc(const Soc *candidate)
@@ -321,7 +321,7 @@ bool device_service(uint32_t ms)
         return false;
     }
     if (mode==SETUP) {
-        AfeResult result=afe_setup_step();
+        AfeResult result=afe_setup_step(ms);
         if (result==AFE_ERROR || (result==AFE_OK &&
             !afe_read_profile(&device.config,&device.hw_profile))) {
             if (init_storage_pending) bls_ll_setAdvEnable(BLC_ADV_ENABLE);
@@ -349,7 +349,7 @@ bool device_service(uint32_t ms)
             if (boot_storage_pending) device.allowed=CHARGE|DISCHARGE;
             boot_storage_pending=false;
             restore_runtime_storage();
-            begin_setup();
+            begin_setup(false);
         } else {
             if (!store_deferred) {
                 device.storage_fault=true;
@@ -358,7 +358,7 @@ bool device_service(uint32_t ms)
             mode=SETUP;
         }
     } else if (mode==QUIET && ms-quiet_ms>=5000) {
-        begin_setup();
+        begin_setup(true);
     } else if (mode==SAMPLING && init_storage_pending && device.valid &&
                ms-config_retry_ms>=CONFIG_RETRY_MS && !wired_busy() && !update_active() &&
                blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
@@ -452,7 +452,7 @@ WriteResult device_set_config(const Config *c)
 
     /* 主循环逐个寄存器同步。RTU 在实际读回前保留原请求。 */
     device.hw_error=0;
-    begin_setup();
+    begin_setup(false);
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     return WRITE_DONE;
 }
@@ -587,10 +587,10 @@ void device_measure(uint32_t tick,uint32_t ms)
     if (!d->configured || factory_pending()) return;
     soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,
                sampled && d->sample.min_mv>=500 && d->sample.max_mv<=4800,tick,ms);
-    bool rest=sampled && d->sample.ma>=-320 && d->sample.ma<=320 &&
+    bool rest=sampled && d->sample.ma==0 &&
         d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&
         d->sample.max_mv-d->sample.min_mv<=100 && !d->sample.alarms &&
-        !(d->control.latched & ~(1u<<SOC_LOW)) && current_qualified(ms);
+        !(d->control.latched & ~(1u<<SOC_LOW));
     if (rest && (!soc_resting || !previous_good || ms-last_good_ms>1000)) soc_rest_ms=ms;
     soc_resting=rest;
     if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,d->soc.state.percent,ms);
@@ -599,9 +599,9 @@ void device_measure(uint32_t tick,uint32_t ms)
     previous_good=sampled;
     if (sampled) {
         last_good_ms=ms;
-        bool charging=d->sample.ma < -1000;
-        normal_low_ms=(!charging && d->sample.min_mv<=3000) ? normal_low_ms+dt : 0;
-        low_ms=(!charging && d->sample.min_mv<=2800) ? low_ms+dt : 0;
+        bool charging=d->sample.ma<0, idle=d->sample.ma==0;
+        normal_low_ms=(idle && d->sample.min_mv<=3000) ? normal_low_ms+dt : 0;
+        low_ms=(idle && d->sample.min_mv<=2800) ? low_ms+dt : 0;
         uv_ms=(!charging && d->outputs.empty_trip) ? uv_ms+dt : 0;
         if (normal_low_ms>=86400000u || low_ms>=3600000u || uv_ms>=180000u)
             device_powerdown(false);

@@ -50,7 +50,7 @@ void soc_set_cycles(Soc *p,const Config *c,unsigned cycles)
 unsigned soc_estimate(const Config *c,const Sample *s)
 {
     unsigned average=s->sum_mv/c->cells;
-    if (s->ma < -320 || s->ma > 320) return 50;
+    if (s->ma) return 50;
     if (average<=c->empty_mv+50u) return 5;
     if (average>=c->full_mv-30u) return 95;
     if (c->nmc) return 5+90u*(average-c->empty_mv)/(c->full_mv-c->empty_mv);
@@ -110,7 +110,7 @@ void soc_sample(Soc *p, const Config *c, const Sample *s, const Outputs *o,
         meter_sample(&p->meter,tick,s->ma,true,&missing);
         return;
     }
-    if (s->ma < -320 || s->ma > 320) {
+    if (s->ma) {
         p->charging = s->ma < 0; p->discharging = s->ma > 0; p->direction_ms = ms;
     } else if (ms-p->direction_ms > 5000) {
         p->charging = p->discharging = false;
@@ -126,12 +126,12 @@ void soc_sample(Soc *p, const Config *c, const Sample *s, const Outputs *o,
     if ((full_zone && !p->near_full) || (empty_zone && !p->near_empty)) p->edge_ms = ms;
     p->near_full = full_zone; p->near_empty = empty_zone;
     /* 硬件截断可令电流立即归零；最近方向、整组包络和保护沿共同提供证据。 */
-    bool full_end = full_zone && ((o->full_trip && s->ma <= 320) ||
+    bool full_end = full_zone && ((o->full_trip && s->ma <= 0) ||
                                  (average >= c->full_mv && ms-p->edge_ms >= 2000));
-    bool empty_end = empty_zone && ((o->empty_trip && s->ma < 320) ||
+    bool empty_end = empty_zone && ((o->empty_trip && s->ma >= 0) ||
                                   (average <= c->empty_mv && ms-p->edge_ms >= 5000 &&
                                    s->ma < (int32_t)c->capacity_dah*20));
-    if (!voltage_valid || s->ma > 320) p->confirmed_full=false;
+    if (!voltage_valid || s->ma > 0) p->confirmed_full=false;
     if (full_end) {p->state.remaining_uas=full; p->confirmed_full=true;}
     if (empty_end) p->state.remaining_uas = 0;
     unsigned target = (unsigned)((p->state.remaining_uas*100 + full/2)/full);
@@ -143,7 +143,7 @@ void soc_sample(Soc *p, const Config *c, const Sample *s, const Outputs *o,
         if (target > p->state.percent && p->charging) ++p->state.percent;
         if (target < p->state.percent && p->discharging) --p->state.percent;
         /* 截断后进入静置，只允许已确认的满端显示完成。 */
-        if (s->ma >= -320 && s->ma <= 320 && p->confirmed_full && !p->charging &&
+        if (!s->ma && p->confirmed_full && !p->charging &&
             p->state.percent < 100 && !p->discharging) ++p->state.percent;
     }
 }

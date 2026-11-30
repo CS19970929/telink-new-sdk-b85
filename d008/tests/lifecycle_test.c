@@ -98,6 +98,7 @@ bool dvc_write(uint8_t reg,const uint8_t *data,uint8_t n)
     if (!powered) return false;
     if (reg==0) chip[0]&=data[0];
     else if (reg==1) {assert(!drive);++shutdown_count;}
+    else if (reg==0x55 && n==1) chip[reg]=data[0]&~1u;
     else memcpy(chip+reg,data,n);
     return true;
 }

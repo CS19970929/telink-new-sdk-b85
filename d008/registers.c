@@ -189,7 +189,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     } else if (r>=BUILD_IDENTITY_BASE && r<BUILD_IDENTITY_BASE+BUILD_IDENTITY_WORDS) {
         v=build_identity[r-BUILD_IDENTITY_BASE];
     } else if (r>=0x2e24 && r<=0x2e2b) {
-        const int32_t values[]={c->offset_ma,c->gain_ppm,device.sample.raw_ma,device.sample.ma};
+        const int32_t values[]={c->offset_ma,c->gain_ppm,device.sample.raw_ma,device.sample.calibrated_ma};
         v=(uint32_t)values[(r-0x2e24)/2]>>((r&1u)*16);
     } else if (r>=0x2e30 && r<=0x2e3f) v=word(c->sn+(r-0x2e30)*2);
     else if (r>=0x2e08 && r<=0x2e0f) {

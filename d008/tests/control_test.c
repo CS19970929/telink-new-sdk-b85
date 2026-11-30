@@ -19,9 +19,9 @@ static void remote_permissions(const Config *c)
     Sample s=healthy_sample();
     assert(control_sample(&state,c,&s,0,3,true,false).drive==0x0f);
     assert(control_sample(&state,c,&s,200,DISCHARGE,true,false).drive==0x0c);
-    s.ma=320;
+    s.calibrated_ma=s.ma=320;
     assert(control_sample(&state,c,&s,400,DISCHARGE,true,false).drive==0x0c);
-    s.ma=321;
+    s.calibrated_ma=s.ma=321;
     Outputs out=control_sample(&state,c,&s,600,DISCHARGE,true,false);
     assert(out.drive==0x0f && out.reverse_modes==0x03);
     assert(control_sample(&state,c,&s,800,DISCHARGE,false,false).drive==0x0c);
@@ -29,10 +29,10 @@ static void remote_permissions(const Config *c)
     assert(control_sample(&state,c,&s,1000,DISCHARGE,true,false).drive==0);
     s.min_mv=3200;
     assert(control_sample(&state,c,&s,1200,0,true,false).drive==0);
-    s.ma=-1000;
+    s.calibrated_ma=s.ma=-1000;
     out=control_sample(&state,c,&s,1400,CHARGE,true,false);
     assert(out.drive==0x0f && out.reverse_modes==0x0c);
-    s.ma=0;
+    s.calibrated_ma=s.ma=0;
     assert(control_sample(&state,c,&s,1600,CHARGE,true,false).drive==0x03);
 }
 
@@ -43,7 +43,7 @@ static void software_protection(const Config *c)
     s.max_mv=3650;
     assert(control_sample(&state,c,&s,0,3,true,false).drive==0x0f);
     assert(control_sample(&state,c,&s,1000,3,true,false).drive==0x0e);
-    s.ma=1000;
+    s.calibrated_ma=s.ma=1000;
     Outputs out=control_sample(&state,c,&s,1200,3,true,false);
     assert(out.full_trip && out.drive==0x0f && out.reverse_modes==0x03);
     out=control_sample(&state,c,&s,1400,3,false,false);
@@ -81,8 +81,8 @@ static void set_limit_value(Sample *s,unsigned limit,unsigned value)
     case OV: s->max_mv=value; break;
     case UV: s->min_mv=value; break;
     case PACK_OV: case PACK_UV: s->sum_mv=value*10; break;
-    case CHARGE_OC: s->ma=-(int32_t)value*100; break;
-    case DISCHARGE_OC: s->ma=(int32_t)value*100; break;
+    case CHARGE_OC: s->calibrated_ma=s->ma=-(int32_t)value*100; break;
+    case DISCHARGE_OC: s->calibrated_ma=s->ma=(int32_t)value*100; break;
     case CHARGE_HOT: case DISCHARGE_HOT: case CHARGE_COLD: case DISCHARGE_COLD:
         s->temp_x10[NTC_BAT1]=s->temp_x10[NTC_BAT2]=value;
         break;
@@ -115,8 +115,8 @@ static void all_limits(const Config *c)
             ms+=limit->delay_ms+200;
         }
         set_limit_value(&s,i,limit->release);
-        if (i==CHARGE_OC) s.ma=1000;
-        if (i==DISCHARGE_OC) s.ma=-1000;
+        if (i==CHARGE_OC) s.calibrated_ma=s.ma=1000;
+        if (i==DISCHARGE_OC) s.calibrated_ma=s.ma=-1000;
         control_sample(&p,c,&s,ms,3,true,false);
         assert(!(p.latched&bit));
     }
@@ -131,7 +131,7 @@ static void short_circuit_recovery(const Config *c)
     control_gap(&state);
     s=healthy_sample();  /* AFE 重配置后告警寄存器可为 0。 */
     assert(control_sample(&state,c,&s,200,3,true,false).drive==0);
-    s.ma=-1000;
+    s.calibrated_ma=s.ma=-1000;
     assert(control_sample(&state,c,&s,400,3,false,false).ack==0);
     s.current_fresh=false;
     assert(control_sample(&state,c,&s,600,3,true,false).ack==0);
@@ -139,7 +139,7 @@ static void short_circuit_recovery(const Config *c)
     Outputs out=control_sample(&state,c,&s,800,3,true,false);
     assert(out.drive==0 && out.ack==1);
     control_acknowledged(&state,out.ack,1);  /* 已发清除但 AFE 仍报故障。 */
-    s.ma=0;
+    s.calibrated_ma=s.ma=0;
     assert(control_sample(&state,c,&s,1000,3,true,true).ack==0);
     assert(control_sample(&state,c,&s,1800,3,true,true).ack==0);
     out=control_sample(&state,c,&s,2000,3,true,true);
@@ -174,6 +174,13 @@ int main(void)
     assert(!low.alarm[0] && !low.alarm[1] && !low.latched);
     software_protection(&config);
     short_circuit_recovery(&config);
+    Control balance={0};
+    Sample charge=healthy_sample();
+    charge.max_mv=charge.mv[0]=3450;
+    charge.calibrated_ma=-199;
+    assert(!control_sample(&balance,&config,&charge,0,3,true,false).balance);
+    charge.ma=charge.calibrated_ma=-200;
+    assert(control_sample(&balance,&config,&charge,200,3,true,false).balance==1);
     Control hw={0};
     healthy.alarms=CUV|COV|OCC|OCD|SCD;
     assert(control_sample(&hw,&config,&healthy,0,3,true,false).ack==0);

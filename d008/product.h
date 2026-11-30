@@ -6,6 +6,7 @@
 #define D008_BLE_NAME "BT_FD190126F03200046_007"
 #define SHUNT_UOHM 250u
 #define NO_CELL 61001u
+#define CURRENT_DEADBAND_MA 200
 enum { OV, UV, PACK_OV, PACK_UV, CHARGE_OC, DISCHARGE_OC, CHARGE_HOT,
        CHARGE_COLD, DISCHARGE_HOT, DISCHARGE_COLD, MOS_HOT, CELL_DELTA, SOC_LOW, LIMIT_COUNT };
 typedef struct {
@@ -34,7 +35,7 @@ enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };
 typedef struct {
     uint16_t mv[24], min_mv, max_mv, temp_x10[NTC_COUNT];
     uint32_t sum_mv;
-    int32_t raw_ma, ma;
+    int32_t raw_ma, calibrated_ma, ma;
     uint8_t alarms, fet, min_index, max_index;
     bool current_fresh;
 } Sample;

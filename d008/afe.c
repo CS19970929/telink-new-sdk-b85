@@ -10,6 +10,11 @@ static uint8_t setup_index, seen, progress, drive_cache;
 static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
+static bool zero_checked;
+static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
+static uint32_t zero_started_ms, zero_poll_ms;
+static int32_t zero_first_ma;
+enum { ZERO_TIMEOUT_MS=1500, ZERO_POLL_MS=20, ZERO_MAX_MA=1500, ZERO_SPREAD_MA=200 };
 static const uint32_t ntc_ohms[] = {
     248277, 182221, 135452, 101898, 77523, 59606, 46290, 36290, 28704, 22897, 18410, 14916,
     12171, 10000, 8269, 6881, 5759, 4847, 4101, 3488, 2981, 2559, 2207, 1912,
@@ -65,15 +70,70 @@ bool afe_read_profile(const Config *c,AfeProfile *out)
     return true;
 }
 
-void afe_begin(const Config *config)
+static int32_t raw_current(const uint8_t *header)
+{
+    int32_t cc2=((int32_t)header[4]<<12) | (header[5]<<4) | (header[6]>>4);
+    if (cc2&0x80000) cc2-=0x100000;
+    return cc2*625/(2*(int32_t)SHUNT_UOHM);
+}
+
+static int32_t calibrated_current(const Config *c,int32_t raw_ma)
+{
+    return (int32_t)(((int64_t)(raw_ma-c->offset_ma)*c->gain_ppm)/1000000);
+}
+
+static AfeResult calibrate_zero(const Config *c,uint32_t ms)
+{
+    uint8_t data[7], ctrl, status;
+    if (zero_stage==ZERO_IDLE) {
+        if (!dvc_read(0x06,data,1) || (data[0]&3) || !dvc_read(0x01,&status,1)) return AFE_ERROR;
+        zero_started_ms=zero_poll_ms=ms;
+        zero_stage=ZERO_BEFORE;
+        return AFE_WAIT;
+    }
+    if (ms-zero_started_ms>=ZERO_TIMEOUT_MS) return AFE_ERROR;
+    if (ms-zero_poll_ms<ZERO_POLL_MS) return AFE_WAIT;
+    zero_poll_ms=ms;
+    if (zero_stage==ZERO_CAMZ) {
+        if (!dvc_read(0x55,&ctrl,1)) return AFE_ERROR;
+        if (ctrl&1u) return AFE_WAIT;
+        if (!dvc_read(0x01,&status,1)) return AFE_ERROR;
+        zero_stage=ZERO_FIRST;
+        return AFE_WAIT;
+    }
+    if (!dvc_read(0,data,sizeof(data)) || (data[6]&3)) return AFE_ERROR;
+    if (!(data[1]&CC2_DONE)) return AFE_WAIT;
+    int32_t ma=calibrated_current(c,raw_current(data));
+    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_ERROR;
+    if (zero_stage==ZERO_BEFORE) {
+        /* 双 MOS 关闭且新 CC2 无明显电流，才允许芯片执行一次 CAMZ。 */
+        if (!dvc_read(0x55,&ctrl,1) || (ctrl&0x88)!=0x88) return AFE_ERROR;
+        if (ctrl&1u) return AFE_WAIT;
+        ctrl|=1u;
+        if (!dvc_write(0x55,&ctrl,1)) return AFE_ERROR;
+        zero_stage=ZERO_CAMZ;
+    } else if (zero_stage==ZERO_FIRST) {
+        zero_first_ma=ma;
+        zero_stage=ZERO_SECOND;
+    } else {
+        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA) return AFE_ERROR;
+        zero_checked=true;
+        return AFE_OK;
+    }
+    return AFE_WAIT;
+}
+
+void afe_begin(const Config *config,bool recalibrate)
 {
     setup = config; setup_index = 0; seen = progress = 0;
     startup = (DvcStartup){0};
     activity_started = outputs_known = false;
+    zero_stage=ZERO_IDLE;
+    if (recalibrate) zero_checked=false;
 }
 
 /* 每次最多配置一个地址，让主循环在寄存器之间服务 BLE。 */
-AfeResult afe_setup_step(void)
+AfeResult afe_setup_step(uint32_t ms)
 {
     if (!setup || !config_valid(setup)) return AFE_ERROR;
     const Config *c = setup;
@@ -112,6 +172,10 @@ AfeResult afe_setup_step(void)
         ++setup_index;
         return AFE_WAIT;
     }
+    if (!zero_checked) {
+        AfeResult result=calibrate_zero(c,ms);
+        if (result!=AFE_OK) return result;
+    }
     uint8_t fet, trim, status;
     if (!dvc_read(0x06,&fet,1) || (fet & 3) || !dvc_read(0x7e,&trim,1) ||
         !dvc_read(0x01,&status,1)) return AFE_ERROR;
@@ -147,10 +211,10 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     next.alarms = header[0];
     next.fet = header[6] & 3;
     next.current_fresh = (flags & CC2_DONE) != 0;
-    int32_t cc2 = ((int32_t)header[4] << 12) | (header[5] << 4) | (header[6] >> 4);
-    if (cc2 & 0x80000) cc2 -= 0x100000;
-    next.raw_ma = cc2 * 625 / (2 * (int32_t)SHUNT_UOHM);
-    next.ma = (int32_t)(((int64_t)(next.raw_ma-c->offset_ma)*c->gain_ppm)/1000000);
+    next.raw_ma=raw_current(header);
+    next.calibrated_ma=calibrated_current(c,next.raw_ma);
+    next.ma=next.calibrated_ma;
+    if (next.ma > -CURRENT_DEADBAND_MA && next.ma < CURRENT_DEADBAND_MA) next.ma=0;
     next.min_mv = UINT16_MAX;
     for (unsigned start = 0; start < c->cells; start += 8) {
         unsigned count = c->cells - start;
