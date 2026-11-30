@@ -15,5 +15,6 @@ bool wired_transmitting(void);
 bool wired_reply_pending(void);
 void wired_pause_frame(void);
 uint32_t wired_wakeup(uint32_t sample_tick);
-void wired_prepare_suspend(void);
+bool wired_prepare_suspend(void);
+void wired_cancel_suspend(void);
 void wired_stop(void);

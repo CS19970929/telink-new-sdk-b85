@@ -39,6 +39,8 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     c->hw_sc_us = 256;
     c->balance_on = 1; c->balance_mv = nmc ? 4100 : 3400;
     c->balance_start_mv = 50; c->balance_stop_mv = 30;
+    c->sleep_low_mv=2800; c->sleep_low_minutes=60;
+    c->sleep_normal_mv=3000; c->sleep_normal_minutes=1440;
     c->gain_ppm = 1000000;
 }
 
@@ -59,7 +61,10 @@ bool config_valid(const Config *c)
         !in_range(c->empty_mv, 1500, c->full_mv) || c->empty_mv + 100 >= c->full_mv ||
         c->full_mv > (c->nmc ? 4300 : 3700) ||
         c->offset_ma < -5000 || c->offset_ma > 5000 ||
-        !in_range(c->gain_ppm, 800000, 1200000)) return false;
+        !in_range(c->gain_ppm, 800000, 1200000) ||
+        c->sleep_low_mv<1000 || c->sleep_normal_mv>4500 ||
+        c->sleep_low_mv>=c->sleep_normal_mv || !c->sleep_low_minutes ||
+        c->sleep_low_minutes>c->sleep_normal_minutes) return false;
     for (unsigned i = 0; i < LIMIT_COUNT; ++i) {
         const Limit *p = &c->sw[i];
         bool low=limit_low(i);
@@ -124,4 +129,4 @@ bool config_apply_updates(Config *c)
 }
 
 /* 结构体直接编码，主机和 TC32 使用同一显式布局。 */
-typedef char ConfigLayout[(sizeof(Config)==272 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==224) ? 1 : -1];
+typedef char ConfigLayout[(sizeof(Config)==280 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==232) ? 1 : -1];

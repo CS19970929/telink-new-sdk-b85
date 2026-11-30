@@ -14,7 +14,7 @@ typedef struct {
 } Limit;
 enum {
     UPDATE_CAPACITY, UPDATE_SW_OV, UPDATE_HW_SC, UPDATE_SW, UPDATE_HW, UPDATE_BALANCE,
-    UPDATE_ENDPOINTS, UPDATE_CALIBRATION, UPDATE_PRODUCT, UPDATE_EXTRA_1, UPDATE_EXTRA_2,
+    UPDATE_ENDPOINTS, UPDATE_CALIBRATION, UPDATE_PRODUCT, UPDATE_SLEEP, UPDATE_EXTRA_2,
     CONFIG_UPDATE_COUNT
 };
 typedef struct {
@@ -25,6 +25,7 @@ typedef struct {
     uint16_t hw_d1_ms, hw_c1_ms, hw_d2_ms, hw_c2_ms, hw_sc_us;
     uint16_t hw_ov_release_mv, hw_ov_release_ms, hw_uv_release_mv, hw_uv_release_ms;
     uint16_t balance_on, balance_mv, balance_start_mv, balance_stop_mv;
+    uint16_t sleep_low_mv, sleep_low_minutes, sleep_normal_mv, sleep_normal_minutes;
     int32_t offset_ma, gain_ppm;
     uint8_t sn[32];
     uint32_t update_id[CONFIG_UPDATE_COUNT];

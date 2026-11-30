@@ -130,15 +130,28 @@ uint32_t wired_wakeup(uint32_t sample_tick)
         (int32_t)(frame_due-sample_tick)<0) return frame_due;
     return sample_tick;
 }
-void wired_prepare_suspend(void)
+void wired_cancel_suspend(void)
 {
-    if (wired_busy()) return;
-    cpu_set_gpio_wakeup(RX,gpio_read(RX)?Level_Low:Level_High,1); pad_armed=true;
-    bls_pm_setWakeupSource(PM_WAKEUP_PAD);
+    if (pad_armed) {cpu_set_gpio_wakeup(RX,Level_High,0);pad_armed=false;}
 }
+
+bool wired_prepare_suspend(void)
+{
+    if (wired_busy()) return false;
+    bool high=line_present();
+    cpu_set_gpio_wakeup(RX,high?Level_Low:Level_High,1);
+    pad_armed=true;
+    bls_pm_setWakeupSource(PM_WAKEUP_PAD);
+    if (line_present()!=high || wired_busy()) {
+        wired_cancel_suspend();
+        return false;
+    }
+    return true;
+}
+
 void wired_poll(uint32_t ms)
 {
-    if (pad_armed) {cpu_set_gpio_wakeup(RX,Level_High,0); pad_armed=false;}
+    wired_cancel_suspend();
     if (uart_mode) {
         if (rx_ready && !uart_tx_is_busy()) {
             unsigned n=rx.size;

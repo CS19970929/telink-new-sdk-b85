@@ -32,7 +32,8 @@ def main():
                             str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
                            cwd=out, env=env, check=True)
-            scenarios = ((), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",)) if name == "lifecycle" else ((),)
+            scenarios = ((), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
+                         ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",)) if name == "lifecycle" else ((),)
             for args in scenarios:
                 subprocess.run([str(exe), *args], cwd=out, env=env, check=True)
 

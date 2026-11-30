@@ -26,7 +26,7 @@ static const uint16_t build_identity[BUILD_IDENTITY_WORDS]={
 #endif
 
 static unsigned word(const uint8_t *p) {return ((unsigned)p[0]<<8)|p[1];}
-enum { HW_REQUIRED=0x7f, HW_LOAD_RELEASE_MS=1000 };
+enum { HW_REQUIRED=0x7f, HW_LOAD_RELEASE_MS=1000, LEGACY_AFE_MINUTES=30 };
 
 static unsigned decode_voltage_delay(unsigned code)
 {
@@ -192,7 +192,17 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
         const int32_t values[]={c->offset_ma,c->gain_ppm,device.sample.raw_ma,device.sample.calibrated_ma};
         v=(uint32_t)values[(r-0x2e24)/2]>>((r&1u)*16);
     } else if (r>=0x2e30 && r<=0x2e3f) v=word(c->sn+(r-0x2e30)*2);
-    else if (r>=0x2e08 && r<=0x2e0f) {
+    else if ((r>=0x2e90 && r<=0x2e94) || (r>=0x2e98 && r<=0x2e9c)) {
+        Config defaults;
+        const Config *sleep=c;
+        if (r>=0x2e98) {
+            config_defaults(&defaults,D008_CELLS,D008_NMC);
+            sleep=&defaults;
+        }
+        const uint16_t words[]={sleep->sleep_low_mv,sleep->sleep_low_minutes,
+            sleep->sleep_normal_mv,sleep->sleep_normal_minutes,LEGACY_AFE_MINUTES};
+        v=words[(r-0x2e90)&7u];
+    } else if (r>=0x2e08 && r<=0x2e0f) {
         Config base;
         config_defaults(&base,D008_CELLS,D008_NMC);
         const unsigned defaults[]={base.capacity_dah,0,0,0,
@@ -263,7 +273,11 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     }
     if (r==0x2318 && n==1) c.capacity_dah=v;
     else if (r==0x2e18 && n==2) {c.full_mv=v; c.empty_mv=word(p+2);}
-    else if (r==0x2e70 && n==4) {
+    else if (r==0x2e90 && n==5) {
+        if (word(p+8)!=LEGACY_AFE_MINUTES) return 3;
+        c.sleep_low_mv=v; c.sleep_low_minutes=word(p+2);
+        c.sleep_normal_mv=word(p+4); c.sleep_normal_minutes=word(p+6);
+    } else if (r==0x2e70 && n==4) {
         c.balance_on=v; c.balance_mv=word(p+2); c.balance_start_mv=word(p+4); c.balance_stop_mv=word(p+6);
     } else if (r==0x2e24 && n==4) {
         if (!s->token) return 2;

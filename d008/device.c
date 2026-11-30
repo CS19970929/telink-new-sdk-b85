@@ -14,7 +14,9 @@ static enum { SETUP, INIT_STORAGE, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mo
 static bool init_storage_pending, boot_storage_pending, boot_logged;
 static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
-static uint32_t fail_ms, quiet_ms, normal_low_ms, low_ms, uv_ms;
+static uint32_t fail_ms, quiet_ms, sleep_since[3];
+static uint8_t sleep_tracking;
+enum { SLEEP_UV=4, UV_SHUTDOWN_MS=180000, MAX_SAMPLE_GAP_MS=1000 };
 static uint32_t service_ms, command_shutdown_ms, soc_space_ms;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
@@ -42,6 +44,7 @@ static void begin_setup(bool recalibrate)
 {
     mode=SETUP; device.valid=device.hw_applied=false; config_holding=false;
     previous_good=current_seen=soc_resting=false;
+    sleep_tracking=0;
     control_gap(&device.control);
     afe_begin(&device.config,recalibrate);
 }
@@ -282,7 +285,7 @@ void device_release_ota(void)
 static void finish_powerdown(void)
 {
     mode=SHUTDOWN;
-    if (shutdown_bus) (void)afe_shutdown();
+    if (shutdown_bus && !afe_shutdown()) device.afe_fault=true;
     if (!shutdown_acc) {gpio_write(GPIO_PC4,0);return;}
     if (!gpio_read(GPIO_PA0)) start_reboot();
     cpu_set_gpio_wakeup(GPIO_PA0,Level_Low,1);
@@ -448,6 +451,8 @@ WriteResult device_set_config(const Config *c)
     }
     if (device.config.full_mv!=c->full_mv || device.config.empty_mv!=c->empty_mv)
         soc_reset_endpoint(&device.soc);
+    if (memcmp(&device.config.sleep_low_mv,&c->sleep_low_mv,4*sizeof(uint16_t)))
+        sleep_tracking=0;
     device.config=*c;
     control_gap(&device.control);
     if (!hardware) return WRITE_DONE;
@@ -513,6 +518,7 @@ void device_powerdown(bool acc)
 {
     if (mode>=SHUTDOWN_SAVE) return;
     shutdown_bus=mode!=QUIET && afe_confirm_off(service_ms);
+    if (!shutdown_bus) device.afe_fault=true;
     shutdown_acc=acc;
     shutdown_soc_saved=false;
     shutdown_errors=0;
@@ -539,6 +545,8 @@ void device_measure(uint32_t tick,uint32_t ms)
     if (mode>=SHUTDOWN_SAVE) return;
     /* PA0 是此装配的预留 ACC，不作为关机请求。 */
     bool sampled=false;
+    bool continuous=previous_good && ms-last_good_ms<=MAX_SAMPLE_GAP_MS;
+    if (!continuous) control_gap(&d->control);
     if (mode==SAMPLING) {
         Sample next = {0};
         AfeResult result=afe_sample(&d->config,ms,&next);
@@ -587,28 +595,38 @@ void device_measure(uint32_t tick,uint32_t ms)
             (void)revoke_outputs(d->allowed,ms);
     }
     if (!d->configured || factory_pending()) return;
-    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,
-               sampled && d->sample.min_mv>=500 && d->sample.max_mv<=4800,tick,ms);
+    bool voltage_valid=sampled && d->sample.min_mv>=500 && d->sample.max_mv<=4800;
+    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,voltage_valid,tick,ms);
     bool rest=sampled && d->sample.ma==0 &&
         d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&
         d->sample.max_mv-d->sample.min_mv<=100 && !d->sample.alarms &&
         !(d->control.latched & ~(1u<<SOC_LOW));
-    if (rest && (!soc_resting || !previous_good || ms-last_good_ms>1000)) soc_rest_ms=ms;
+    if (rest && (!soc_resting || !continuous)) soc_rest_ms=ms;
     soc_resting=rest;
     if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
-    uint32_t dt=sampled && previous_good ? ms-last_good_ms : 0;
-    if (dt>1000) dt=0;
     previous_good=sampled;
-    if (sampled) {
-        last_good_ms=ms;
-        bool charging=d->sample.ma<0, idle=d->sample.ma==0;
-        normal_low_ms=(idle && d->sample.min_mv<=3000) ? normal_low_ms+dt : 0;
-        low_ms=(idle && d->sample.min_mv<=2800) ? low_ms+dt : 0;
-        uv_ms=(!charging && d->outputs.empty_trip) ? uv_ms+dt : 0;
-        if (normal_low_ms>=86400000u || low_ms>=3600000u || uv_ms>=180000u)
-            device_powerdown(false);
-    }
+    if (sampled) last_good_ms=ms;
     uint16_t active=control_third(&d->control);
+    uint8_t sleep_conditions=0;
+    if (voltage_valid) {
+        if (!d->sample.ma) {
+            if (d->sample.min_mv<=d->config.sleep_normal_mv) sleep_conditions|=1u;
+            if (d->sample.min_mv<=d->config.sleep_low_mv) sleep_conditions|=2u;
+        }
+        if (active&((1u<<UV)|(1u<<PACK_UV))) sleep_conditions|=SLEEP_UV;
+    }
+    if (!continuous) sleep_tracking=0;
+    const uint32_t delays[]={d->config.sleep_normal_minutes*60000u,
+        d->config.sleep_low_minutes*60000u,UV_SHUTDOWN_MS};
+    for (unsigned i=0;i<3;++i) {
+        unsigned bit=1u<<i;
+        if (!(sleep_conditions&bit)) continue;
+        if (!(sleep_tracking&bit)) sleep_since[i]=ms;
+        /* 允许已经发生的恢复充电完成。持续保护期间的计时不会被清零。 */
+        if (bit==SLEEP_UV && d->sample.ma<0 && (d->sample.fet&CHARGE)) continue;
+        if (ms-sleep_since[i]>=delays[i]) {device_powerdown(false);break;}
+    }
+    sleep_tracking=sleep_conditions;
     if (d->afe_fault) active|=1u<<13;
     if (d->storage_fault) active|=1u<<14;
     history_observe(active,ms);

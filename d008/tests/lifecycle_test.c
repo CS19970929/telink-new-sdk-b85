@@ -11,6 +11,9 @@
 
 static uint8_t flash[0x10000];
 static uint8_t drive, chip[0x80];
+static uint16_t cell_mv=3200;
+static int32_t cc2;
+static bool sample_error;
 static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes;
@@ -79,16 +82,23 @@ DvcStartupResult dvc_startup_off(DvcStartup *startup)
 }
 bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 {
-    if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup)) return false;
+    if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup) ||
+        (reg==0x0f && sample_error)) return false;
+    unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
     if (reg==0 && n==7) {
         memset(data,0,n);
-        data[0]=chip[0]; data[1]=0x50; data[6]=drive?3:0;
-    } else if (reg==6 && n==1) data[0]=drive?3:0;
+        data[0]=chip[0]; data[1]=0x50;
+        uint32_t bits=(uint32_t)cc2&0xfffffu;
+        data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet;
+    } else if (reg==6 && n==1) data[0]=fet;
     else if (reg==0x0f && n==10) {
         const uint8_t therm[]={0x46,0x50,0x27,0x10,0x27,0x10,0x27,0x10,0x27,0x10};
         memcpy(data,therm,n);
     } else if (reg>=0x1d && reg<0x4d) {
-        for (unsigned i=0;i<n;++i) data[i]=i%2?0:0x7d;
+        for (unsigned i=0;i<n;i+=2) {
+            data[i]=(cell_mv*10u)>>8;
+            data[i+1]=cell_mv*10u;
+        }
     } else if (reg==0x7e) data[0]=0x9c;
     else memcpy(data,chip+reg,n);
     return true;
@@ -284,6 +294,90 @@ static void protection_test(void)
     puts("PASS protection: all software groups, deferred NOR, direct and fragmented hardware writes, real register readback");
 }
 
+static void samples_for(unsigned duration)
+{
+    for (unsigned elapsed=0;elapsed<duration;elapsed+=200) {
+        ms+=200;
+        device_measure(ms*TICKS_PER_MS,ms);
+        device_service(ms);
+    }
+}
+
+static void set_current(int32_t ma)
+{
+    cc2=ma*4/5;
+    device.config.offset_ma=cc2*625/500-ma;
+}
+
+static void sleep_test(const char *name)
+{
+    const bool high=!strcmp(name,"sleep-24h"), low=!strcmp(name,"sleep-1h");
+    if (high || low) {
+        cell_mv=high?2950:2750;
+        unsigned delay=high?86400000u:3600000u;
+        samples_for(delay);
+        assert(device.valid && !power_cut);
+        samples_for(200);
+    } else if (!strcmp(name,"sleep-rest")) {
+        RtuSession s={0};
+        uint8_t read[]={1,3,0x2e,0x98,0,5,0,0}, response[256];
+        assert(exchange(&s,read,sizeof(read),response)==15);
+        const uint8_t defaults[]={0x0a,0xf0,0,60,0x0b,0xb8,5,0xa0,0,30};
+        assert(!memcmp(response+3,defaults,sizeof(defaults)));
+        uint8_t write[]={1,16,0x2e,0x90,0,5,10,0x0a,0xf0,0,1,0x0b,0xb8,0,1,0,30,0,0};
+        assert(wait_reply(&s,write,sizeof(write),response)==8);
+        read[3]=0x90;
+        assert(exchange(&s,read,sizeof(read),response)==15 && !memcmp(response+3,write+7,10));
+        cell_mv=2950;
+        samples_for(30000);
+        set_current(200); samples_for(200);
+        set_current(199); samples_for(40000);
+        assert(device.valid && !power_cut);
+        set_current(-200); samples_for(200);
+        set_current(-199); samples_for(40000);
+        assert(device.valid && !power_cut);
+        cell_mv=3050; samples_for(200);
+        cell_mv=2950; samples_for(40000);
+        sample_error=true; samples_for(200);
+        sample_error=false;
+        samples_for(60000);
+        assert(device.valid && !power_cut);
+        samples_for(200);
+    } else if (!strcmp(name,"sleep-pack")) {
+        assert(device_set_soc(0,ms)==WRITE_DONE);
+        samples_for(180400);
+        assert(device.valid && !power_cut);
+        assert(device_set_soc(60,ms)==WRITE_DONE);
+        Config c=device.config;
+        c.sw[PACK_UV]=(Limit){5000,4900,4800,5000,1000};
+        assert(device_set_config(&c)==WRITE_DONE);
+        cell_mv=2950;
+        samples_for(180200);
+        assert(device.valid && !power_cut);
+        samples_for(1000);
+    } else {
+        cell_mv=2700;
+        chip[0]|=CUV;
+        samples_for(179200);
+        assert(device.valid && !power_cut);
+        set_current(-200);
+        cell_mv=3200;
+        samples_for(1400);
+        assert(!(device.control.hw_faults&CUV));
+        cell_mv=2700;
+        chip[0]|=CUV;
+        set_current(-200);
+        samples_for(180400);
+        assert(device.valid && !power_cut && (device.control.hw_faults&CUV));
+        set_current(0);
+        samples_for(200);
+    }
+    assert(!device.valid);
+    run_for(1000);
+    assert(power_cut && !drive);
+    printf("PASS %s: continuous timing and verified shutdown\n",name);
+}
+
 int main(int argc,char **argv)
 {
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
@@ -319,6 +413,7 @@ int main(int argc,char **argv)
     assert(history_count()>=2 && history_at(history_count()-2,&event) && event==0x0100);
 
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
+    if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
         assert(device_restore(RESET_FACTORY,ms));

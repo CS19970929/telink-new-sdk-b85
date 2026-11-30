@@ -41,9 +41,9 @@ int main(void)
     device.valid=device.soc.initialized=true; device.soc.state.percent=50;
     device.sample.sum_mv=48000; device.sample.temp_x10[NTC_BAT1]=300;
     simulated_tick=UINT32_MAX-15000000; wired_init(); pin_rx=0;
-    wired_poll(0); wired_prepare_suspend(); assert(wake_enabled && wake_pol==Level_High);
+    wired_poll(0); assert(wired_prepare_suspend() && wake_enabled && wake_pol==Level_High);
     pin_rx=1; wired_poll(0); assert(!wired_busy() && !wake_enabled);
-    wired_prepare_suspend(); assert(wake_enabled && wake_pol==Level_Low);
+    assert(wired_prepare_suspend() && wake_enabled && wake_pol==Level_Low);
     assert(wired_wakeup(simulated_tick+3200000)==simulated_tick+3200000);
     simulated_tick+=15992000;
     assert(wired_wakeup(simulated_tick+3200000)==simulated_tick+8000);
