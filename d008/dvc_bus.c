@@ -13,6 +13,11 @@ static uint8_t crc_byte(uint8_t crc, uint8_t data)
     return crc;
 }
 
+uint32_t dvc_ticks(void)
+{
+    return clock_time();
+}
+
 void dvc_bus_init(void)
 {
     i2c_gpio_set(I2C_GPIO_GROUP_C0C1);
