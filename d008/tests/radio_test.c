@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-static bool shutting_down, pending_result;
+static bool shutting_down, pending_result, checkpoint_error;
 static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
 Device device;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
@@ -16,6 +16,7 @@ SaveStep device_checkpoint(bool *saved)
 {
     *saved=true;
     ++checkpoint_calls;
+    if (checkpoint_error) return SAVE_ERROR;
     if (pending_result) return SAVE_WAIT;
     return checkpoint_calls<wanted_checkpoints ? SAVE_MORE : SAVE_DONE;
 }
@@ -110,23 +111,30 @@ int main(void)
     pending_result=true;
     ota_receive(&packet.att);
     product_radio_poll(400);
+    product_radio_poll(799);
+    assert(update_preparing() && !update_active() && ota_calls==1);
     product_radio_poll(800);
-    assert(!update_preparing() && !update_active() && ota_failure==OTA_WRITE_FLASH_ERR);
+    assert(!update_preparing() && update_active() && ota_calls==2);
+    ota_result(OTA_WRITE_FLASH_ERR);
+    ota_receive(&packet.att);
+    product_radio_poll(810);
     state=0;
     disconnected(0,NULL,0);
     pending_result=false;
     product_radio_poll(900);
-    assert(!ota_offline_retry && flash_locked && ota_calls==1);
+    assert(!ota_offline_retry && flash_locked && ota_calls==2);
     shutting_down=true;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
     product_radio_poll(901);
-    assert(!update_active() && ota_calls==1);
+    assert(!update_active() && ota_calls==2);
 
     shutting_down=false;
+    checkpoint_error=true;
     ota_receive(&packet.att);
     product_radio_poll(1000);
-    assert(ota_calls==2);
+    assert(ota_calls==3 && update_active());
+    checkpoint_error=false;
     disconnect_before_ota_finish();
     ota_result(OTA_FAIL_DUE_TO_CONNECTION_TERMINATE);
     stack_flash(FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END,0,0x3f000);
@@ -135,7 +143,7 @@ int main(void)
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
     product_radio_poll(1100);
-    assert(ota_calls==3);
+    assert(ota_calls==4);
     disconnect_before_ota_finish();
     ota_result(OTA_SUCCESS);
     assert(update_active() && !flash_locked);

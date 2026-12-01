@@ -100,7 +100,7 @@ static void independent_initialization(void)
 {
     Config defaults, readback, wrong;
     config_defaults(&defaults,16,false);
-    wrong=defaults; wrong.cells=20;
+    config_defaults(&wrong,20,true);
     uint32_t soc=123;
     uint16_t log=0x1234;
     memset(flash,255,sizeof(flash));
@@ -145,6 +145,38 @@ static void independent_initialization(void)
     assert(!memcmp(&defaults,&readback,sizeof(defaults)));
     assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
     puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly gate");
+}
+
+static void series_change_commit(void)
+{
+    Config before, next, loaded;
+    config_defaults(&before,16,false);
+    config_defaults(&next,23,false);
+    memset(flash,255,sizeof(flash));
+    assert(store_open_config(&loaded,&before)==STORE_BLANK);
+    for (unsigned i=0;i<16;++i) {
+        before.capacity_dah=250+i;
+        assert(store_append(CONFIG_DATA,&before,sizeof(before)));
+    }
+    memcpy(baseline,flash,sizeof(flash));
+    const unsigned cut_at[]={0,4095,4096,4351,4352,4391,4392,4393};
+    for (unsigned i=0;i<sizeof(cut_at)/sizeof(*cut_at);++i) {
+        memcpy(flash,baseline,sizeof(flash));
+        assert(store_open_config(&loaded,&next)==STORE_SERIES_CHANGE);
+        assert(loaded.cells==23 && loaded.capacity_dah==before.capacity_dah);
+        assert(!memcmp(flash,baseline,sizeof(flash)));
+        budget=cut_at[i];
+        bool committed=store_append(CONFIG_DATA,&loaded,sizeof(loaded));
+        budget=-1;
+        assert(committed==(cut_at[i]==4393));
+        assert(!memcmp(flash+4096,baseline+4096,sizeof(flash)-4096));
+        assert(store_open_config(&loaded,&before)==(committed?STORE_SERIES_CHANGE:STORE_VALID));
+        assert(!memcmp(&loaded,&before,sizeof(before)));
+        assert(store_open_config(&loaded,&next)==(committed?STORE_VALID:STORE_SERIES_CHANGE));
+        assert(store_append(CONFIG_DATA,&loaded,sizeof(loaded)));
+        assert(store_open_config(&loaded,&next)==STORE_VALID && loaded.cells==23);
+    }
+    puts("NOR: series changes preserve the original CONFIG through rollover and power cuts");
 }
 
 static void deferred_commit(void)
@@ -296,6 +328,7 @@ int main(void)
     deferred_second_page();
     prepare_soc_space();
     independent_initialization();
+    series_change_commit();
     wear(CONFIG_DATA,0,8,10000);
     wear(SOC_DATA,4,64,100000);
     wear(EVENT_DATA,12,128,250000);

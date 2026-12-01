@@ -12,6 +12,7 @@
 static uint8_t flash[0x10000];
 static uint8_t drive, chip[0x80];
 static uint16_t cell_mv=3200;
+static unsigned wired_cells=D008_CELLS;
 static int32_t cc2;
 static bool sample_error;
 static unsigned defer_programs, defer_erases;
@@ -21,6 +22,7 @@ static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off, fail_drive_once;
 static bool wrote_config, write_before_setup, fail_verify_log;
+static bool advertising;
 uint8_t device_address[6];
 
 bool nor_read(uint32_t at,void *data,unsigned n)
@@ -97,8 +99,9 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
         memcpy(data,therm,n);
     } else if (reg>=0x1d && reg<0x4d) {
         for (unsigned i=0;i<n;i+=2) {
-            data[i]=(cell_mv*10u)>>8;
-            data[i+1]=cell_mv*10u;
+            unsigned raw=(reg-0x1d+i)/2<wired_cells?cell_mv*10u:0;
+            data[i]=raw>>8;
+            data[i+1]=raw;
         }
     } else if (reg==0x7e) data[0]=0x9c;
     else memcpy(data,chip+reg,n);
@@ -132,7 +135,7 @@ unsigned gpio_read(unsigned pin) {(void)pin;return 0;}
 void start_reboot(void) {assert(0);}
 void cpu_set_gpio_wakeup(unsigned pin,unsigned level,unsigned enabled) {(void)pin;(void)level;(void)enabled;}
 void cpu_sleep_wakeup(unsigned mode,unsigned source,unsigned tick) {(void)mode;(void)source;(void)tick;}
-void bls_ll_setAdvEnable(unsigned enable) {(void)enable;}
+void bls_ll_setAdvEnable(unsigned enable) {advertising=enable==BLC_ADV_ENABLE;}
 void bls_pm_setSuspendMask(unsigned mask) {(void)mask;}
 void bls_pm_setAppWakeupLowPower(uint32_t tick,unsigned enabled) {(void)tick;(void)enabled;}
 void bls_ll_terminateConnection(unsigned reason) {(void)reason;terminate=true;}
@@ -421,9 +424,62 @@ static void deployment_updates_test(void)
     puts("PASS lifecycle updates: SOC, cycle and log receipts persist and preserve customer edits");
 }
 
+static void series_change_test(void)
+{
+    memset(flash,255,sizeof(flash));
+    Config old, restored;
+    config_defaults(&old,16,false);
+    old.capacity_dah=275;
+    old.sw[PACK_OV].alarm1=5511;
+    old.gain_ppm=998000;
+    assert(store_open_config(&restored,&old)==STORE_BLANK);
+    assert(store_append(CONFIG_DATA,&old,sizeof(old)));
+    Soc prior={0};
+    soc_manual(&prior,&old,63,0);
+    soc_set_cycles(&prior,&old,7);
+    SocSnapshot saved=soc_snapshot(&prior,&old);
+    assert(store_open(SOC_DATA,NULL,sizeof(saved))==STORE_BLANK);
+    assert(store_append(SOC_DATA,&saved,sizeof(saved)));
+    assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
+    unsigned writes=flash_writes;
+
+    wired_cells=16;
+    powered=true;
+    device_init();
+    assert(!advertising);
+    run_for(2400);
+    assert(device.config.cells==23 && !device.configured && !device.valid && device.afe_fault);
+    assert(!drive && advertising && flash_writes==writes);
+    unsigned reads=dvc_reads;
+    assert(device_prepare_ota());
+    bool soc_saved=false;
+    assert(device_checkpoint(&soc_saved)==SAVE_DONE && !soc_saved);
+    run_for(6000);
+    assert(device_prepare_ota() && dvc_reads==reads);
+    busy_ota=true;
+    device_release_ota();
+    run_for(6000);
+    assert(dvc_reads==reads && !drive && flash_writes==writes);
+    busy_ota=false;
+    assert(store_open_config(&restored,&old)==STORE_VALID && !memcmp(&old,&restored,sizeof(old)));
+
+    wired_cells=23;
+    fail_verify=true; /* 提交后读回丢失，重扫已提交的 23 串记录。 */
+    run_for(12500);
+    assert(device.configured && device.valid && drive==15 && advertising);
+    assert(device.config.cells==23 && device.sample.sum_mv==23u*3200u);
+    assert(device.config.capacity_dah==275 && device.config.gain_ppm==998000);
+    assert(device.config.sw[PACK_OV].alarm1==7922 && device.config.sw[PACK_OV].trip==8395);
+    assert(device.soc.state.percent==63 && soc_cycles(&device.soc,&device.config)==7);
+    uint16_t event=0;
+    assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
+    puts("PASS series change: wrong wiring stays off and permits OTA, rewired pack migrates CONFIG");
+}
+
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
+    if (argc>1 && !strcmp(argv[1],"series-change")) {series_change_test();return 0;}
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
@@ -516,7 +572,11 @@ int main(int argc,char **argv)
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);
     fail_off=true;
-    assert(!device_prepare_ota());
+    assert(device_prepare_ota() && !drive && device.afe_fault);
+    unsigned quiet_reads=dvc_reads;
+    run_for(5200);
+    assert(dvc_reads==quiet_reads);
+    device_release_ota();
     fail_off=false;
     run_for(6000);
     unsigned pending=history_count();

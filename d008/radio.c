@@ -126,12 +126,11 @@ static void ota_result(int result)
             bls_l2cap_requestConnParamUpdate(normal_interval,normal_interval,normal_latency,normal_timeout);
     }
 }
-static void ota_prepare_failed(uint8_t reason,bool retry_offline)
+static void ota_prepare_failed(uint8_t reason)
 {
     ota_stage=OTA_IDLE;
     device_release_ota();
-    ota_offline_retry=retry_offline;
-    ota_offline_started=false;
+    ota_offline_retry=ota_offline_started=false;
     if ((ota_ccc[0]&1) && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         ota_result_t result={CMD_OTA_RESULT,reason,0};
         blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,12,(u8 *)&result,sizeof(result));
@@ -143,7 +142,7 @@ static void ota_checkpoint_poll(uint32_t ms)
     bool connected=blc_ll_getCurrentState()==BLS_LINK_STATE_CONN;
     if (ota_stage==OTA_START_QUEUED) {
         if (!connected || !device_prepare_ota()) {
-            ota_prepare_failed(OTA_FLOW_ERR,false);
+            ota_prepare_failed(OTA_FLOW_ERR);
             return;
         }
         wired_pause_frame();
@@ -161,24 +160,24 @@ static void ota_checkpoint_poll(uint32_t ms)
             ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
         }
     }
-    if (ms-ota_prepare_ms>=(starting?OTA_PREPARE_MS:OTA_OFFLINE_SAVE_MS)) {
-        ota_prepare_failed(OTA_WRITE_FLASH_ERR,starting);
-        return;
+    SaveStep result=SAVE_ERROR;
+    if (ms-ota_prepare_ms<(starting?OTA_PREPARE_MS:OTA_OFFLINE_SAVE_MS)) {
+        if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
+        result=device_checkpoint(&ota_soc_saved);
+        if (result==SAVE_MORE) return;
+        ota_attempt_ms=ms;
+        if (result==SAVE_WAIT) return;
     }
-    if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
-    SaveStep result=device_checkpoint(&ota_soc_saved);
-    if (result==SAVE_MORE) return;
-    ota_attempt_ms=ms;
-    if (result==SAVE_WAIT) return;
-    if (result==SAVE_ERROR) {
-        ota_prepare_failed(OTA_WRITE_FLASH_ERR,false);
+    if (!starting && result==SAVE_ERROR) {
+        ota_prepare_failed(OTA_WRITE_FLASH_ERR);
         return;
     }
     ota_stage=OTA_IDLE;
     ota_offline_retry=false;
     if (starting) {
-        if (device_prepare_ota()) otaWrite(&ota_start_request.packet);
-        else ota_prepare_failed(OTA_FLOW_ERR,false);
+        /* 业务保存失败或达到时限时，仍按 APP 槽校验进入恢复升级。 */
+        if (connected && device_prepare_ota()) otaWrite(&ota_start_request.packet);
+        else ota_prepare_failed(OTA_FLOW_ERR);
         device_release_ota();
     }
 }

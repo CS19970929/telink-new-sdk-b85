@@ -2,7 +2,8 @@
 #include "soc.h"
 typedef enum { CONFIG_DATA, SOC_DATA, EVENT_DATA, DOMAIN_COUNT } Domain;
 enum { CONFIG_FORMAT_VERSION=4, SOC_FORMAT_VERSION=3, LOG_FORMAT_VERSION=2 };
-typedef enum { STORE_BAD, STORE_BLANK, STORE_VALID, STORE_CONFLICT, STORE_IO_ERROR } StoreResult;
+typedef enum { STORE_BAD, STORE_BLANK, STORE_VALID, STORE_CONFLICT, STORE_IO_ERROR,
+               STORE_SERIES_CHANGE } StoreResult;
 StoreResult store_open(Domain domain, void *latest, unsigned size);
 StoreResult store_open_config(Config *latest, const Config *assembly);
 bool store_available(Domain domain);

@@ -11,7 +11,7 @@
 
 Device device;
 static enum { SETUP, INIT_STORAGE, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
-static bool init_storage_pending, boot_storage_pending, boot_logged;
+static bool init_storage_pending, series_change_pending, boot_storage_pending, boot_logged;
 static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
@@ -74,7 +74,8 @@ static void load_config(void)
     config_defaults(&assembly,D008_CELLS,D008_NMC);
     StoreResult state=store_open_config(&device.config,&assembly);
     if (state==STORE_IO_ERROR || state==STORE_CONFLICT) device.storage_fault=true;
-    if (state!=STORE_VALID) device.config=assembly;
+    series_change_pending=state==STORE_SERIES_CHANGE;
+    if (state!=STORE_VALID && !series_change_pending) device.config=assembly;
     Config updated=device.config;
     bool changed=config_apply_updates(&updated);
     if (changed && config_valid(&updated)) device.config=updated;
@@ -91,7 +92,7 @@ static void load_config(void)
             soc_reset_endpoint(&device.soc);
     }
     device.configured=state==STORE_VALID && !changed;
-    init_storage_pending=(state==STORE_VALID && changed) ||
+    init_storage_pending=series_change_pending || (state==STORE_VALID && changed) ||
         state==STORE_BLANK || state==STORE_BAD || state==STORE_IO_ERROR;
 }
 
@@ -122,7 +123,10 @@ static WriteResult save_soc(const Soc *candidate)
 
 SaveStep device_checkpoint(bool *soc_saved)
 {
-    if (!device.configured || factory_pending() || update_active()) return SAVE_ERROR;
+    if (update_active()) return SAVE_ERROR;
+    /* 装配迁移或出厂事务中保留已提交的业务域，启动后继续处理。 */
+    if (!device.configured || factory_pending()) return ota_holding?SAVE_DONE:SAVE_ERROR;
+    if (ota_holding && !device.soc.initialized) *soc_saved=true;
     if (!*soc_saved) {
         WriteResult result=save_soc(&device.soc);
         if (result==WRITE_DEFERRED) return SAVE_WAIT;
@@ -228,6 +232,8 @@ static void silence(uint32_t ms)
     device.outputs=(Outputs){0};
     previous_good=current_seen=false; control_gap(&device.control);
     mode=QUIET; quiet_ms=ms; failing=false;
+    if (init_storage_pending && blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN)
+        bls_ll_setAdvEnable(BLC_ADV_ENABLE);
 }
 
 static bool current_qualified(uint32_t ms)
@@ -290,9 +296,9 @@ uint16_t device_mos_status(void)
 
 bool device_prepare_ota(void)
 {
-    if ((!ota_holding && device_busy()) || command_shutdown_pending ||
-        factory_pending() || mode!=SAMPLING || !device.valid || !device.configured) return false;
-    if (!afe_confirm_off(service_ms)) {silence(service_ms);return false;}
+    if (command_shutdown_pending || config_holding || device_powering_down()) return false;
+    /* AFE 失联时保持总线静默，由已启用的硬件看门狗关断。 */
+    if (mode!=QUIET && !afe_confirm_off(service_ms)) silence(service_ms);
     device.outputs=(Outputs){0};
     device.sample.fet=0;
     ota_holding=true;
@@ -341,14 +347,15 @@ bool device_service(uint32_t ms)
         powerdown(ms);
         return false;
     }
+    if (mode!=SAMPLING && (ota_holding || update_active())) return true;
     if (mode==SETUP) {
         AfeResult result=afe_setup_step(ms);
         if (result==AFE_ERROR || (result==AFE_OK &&
             !afe_read_profile(&device.config,&device.hw_profile))) {
-            if (init_storage_pending) bls_ll_setAdvEnable(BLC_ADV_ENABLE);
             device.hw_error=4;
             silence(ms);
-        } else if (init_storage_pending && afe_setup_safe() && ms-config_retry_ms>=CONFIG_RETRY_MS) {
+        } else if (init_storage_pending && !series_change_pending &&
+                   afe_setup_safe() && ms-config_retry_ms>=CONFIG_RETRY_MS) {
             mode=INIT_STORAGE;
         } else if (result==AFE_OK) {
             mode=SAMPLING;
@@ -365,7 +372,7 @@ bool device_service(uint32_t ms)
         config_retry_ms=ms;
         bls_ll_setAdvEnable(BLC_ADV_ENABLE);
         if (saved) {
-            init_storage_pending=false;
+            init_storage_pending=series_change_pending=false;
             device.configured=true;
             if (boot_storage_pending) device.allowed=CHARGE|DISCHARGE;
             boot_storage_pending=false;
@@ -380,12 +387,13 @@ bool device_service(uint32_t ms)
         }
     } else if (mode==QUIET && ms-quiet_ms>=5000) {
         begin_setup(true);
-    } else if (mode==SAMPLING && init_storage_pending && device.valid &&
+    } else if (mode==SAMPLING && init_storage_pending && device.valid && !ota_holding &&
                ms-config_retry_ms>=CONFIG_RETRY_MS && !wired_busy() && !update_active() &&
                blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
-        mode=INIT_STORAGE;
+        if (series_change_pending && !afe_confirm_off(ms)) silence(ms);
+        else mode=INIT_STORAGE;
     }
-    if (mode==SAMPLING && device.configured && factory_pending() && !update_active() &&
+    if (mode==SAMPLING && device.configured && factory_pending() && !ota_holding && !update_active() &&
         factory_attempts<STORAGE_ATTEMPTS && (!factory_retry_ms || ms-factory_retry_ms>=5000)) {
         store_deferred=false;
         if (factory_step(ms)) {factory_retry_ms=0;factory_attempts=0;}

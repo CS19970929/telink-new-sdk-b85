@@ -95,6 +95,27 @@ bool config_valid(const Config *c)
         c->balance_start_mv > c->balance_stop_mv && c->balance_start_mv <= 1000;
 }
 
+bool config_change_series(Config *c, unsigned cells)
+{
+    if (!config_valid(c) || !in_range(cells,4,c->nmc?23:24)) return false;
+    unsigned previous=c->cells;
+    for (unsigned i=PACK_OV;i<=PACK_UV;++i) {
+        Limit limit=c->sw[i];
+        /* 保持每串对应的总压门限，四舍五入到总压协议的 10 mV。 */
+        unsigned round=previous/2;
+        uint32_t alarm1=((uint32_t)limit.alarm1*cells+round)/previous;
+        uint32_t alarm2=((uint32_t)limit.alarm2*cells+round)/previous;
+        uint32_t trip=((uint32_t)limit.trip*cells+round)/previous;
+        uint32_t release=((uint32_t)limit.release*cells+round)/previous;
+        if (release==trip) release=i==PACK_OV?trip-1:trip+1;
+        if (alarm1>UINT16_MAX || alarm2>UINT16_MAX || trip>UINT16_MAX || release>UINT16_MAX)
+            return false;
+        c->sw[i]=(Limit){alarm1,alarm2,trip,release,limit.delay_ms};
+    }
+    c->cells=cells;
+    return config_valid(c);
+}
+
 static const struct {
     unsigned target;
     uint32_t id;

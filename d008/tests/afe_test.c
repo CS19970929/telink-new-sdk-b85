@@ -18,6 +18,7 @@ static bool alarm_read_ok=true;
 static unsigned startup_waits;
 static uint16_t therm[]={0x4650,0x2710,0x2710,0x2710,0x2710};
 static uint8_t failed_block=0xff, gp123_mode, measure_mode;
+static unsigned wired_cells=16;
 
 bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
 {
@@ -48,7 +49,10 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
     } else if (reg==0x7e && length==1) {
         data[0]=0x9c;
     } else if (reg>=0x1d && reg<=0x4c) {
-        for (unsigned i=0;i<length;i+=2) data[i]=0x7d; /* 3,200 mV。 */
+        for (unsigned i=0;i<length;i+=2) {
+            unsigned cell=(reg-0x1d+i)/2;
+            if (cell<wired_cells && (cell<16 || (measure_mode&2u))) data[i]=0x7d;
+        }
     }
     return true;
 }
@@ -194,7 +198,7 @@ int main(void)
     assert(setup_step()==AFE_WAIT && !afe_setup_safe() && alarm==COV && scd_disables==1);
     assert(setup_step()==AFE_WAIT && !afe_setup_safe());
     assert(setup_step()==AFE_WAIT && afe_setup_safe());
-    assert(complete_setup()==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x28);
+    assert(complete_setup()==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x2a);
     assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
     const uint8_t wake_settings[]={0x51,0x62,0x63,0x62};
     assert(!memcmp(first_settings,wake_settings,sizeof(wake_settings)) && alarm_writes==0);
@@ -242,7 +246,10 @@ int main(void)
     status=0x40; /* VADF，CC2 尚未完成。 */
     assert(afe_sample(&config,0,&s)==AFE_WAIT);
     status=0x10; /* CC2F，电流取得新样本。 */
-    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh);
+    wired_cells=23;
+    assert(afe_sample(&config,100,&s)==AFE_UNSAFE && measure_mode==0x2a);
+    wired_cells=16;
+    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x28);
     status=0x40;
     assert(afe_sample(&config,400,&s)==AFE_OK && !s.current_fresh);
     assert(s.min_mv==3200 && s.max_mv==3200 && s.ma==0 && s.alarms==1);

@@ -43,5 +43,6 @@ typedef struct {
 
 bool limit_low(unsigned index);
 void config_defaults(Config *c, unsigned cells, bool nmc);
+bool config_change_series(Config *c, unsigned cells);
 bool config_apply_updates(Config *c);
 bool config_valid(const Config *c);
