@@ -1,5 +1,8 @@
 """链接 TLSR8251 ELF/MAP，可按需导出 BIN。链接产物位于用户临时目录。"""
 import argparse
+from dataclasses import dataclass, replace
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -9,9 +12,73 @@ import sys
 import tempfile
 
 APP = Path(__file__).resolve().parent
-PACKAGE = APP.parent / "tc_ble_single_sdk-V3.4.2.8_Patch_0001"
+ROOT = APP.parent
+PACKAGE = ROOT / "tc_ble_single_sdk-V3.4.2.8_Patch_0001"
 SDK = PACKAGE / "tc_ble_single_sdk"
 PATCH = PACKAGE / "tc_ble_single_sdk_v3.4.2.8_Patch" / "patch_0001_20250929"
+CONFIG_FILE = APP / "build_config.json"
+PROFILES = ("16s-lfp", "20s-nmc", "23s-lfp", "24s-lfp", "custom")
+CHEMISTRIES = ("lfp", "nmc")
+PROTOCOLS = ("lishen", "lishen-extended", "a133")
+
+
+@dataclass(frozen=True)
+class BuildConfig:
+    cells: int
+    chemistry: str
+    capacity_dah: int
+    sif: str
+    defaults_id: int
+
+    def __post_init__(self):
+        if self.chemistry not in CHEMISTRIES:
+            raise ValueError("电池类型须为 lfp 或 nmc")
+        max_cells = 23 if self.chemistry == "nmc" else 24
+        if type(self.cells) is not int or not 4 <= self.cells <= max_cells:
+            raise ValueError(f"串数应为 4～{max_cells} 的整数")
+        if type(self.capacity_dah) is not int or not 1 <= self.capacity_dah <= 10000:
+            raise ValueError("额定容量超限（0.1～1000.0 Ah）")
+        if self.sif not in PROTOCOLS:
+            raise ValueError("一线通协议无效")
+        if type(self.defaults_id) is not int or not 0 <= self.defaults_id <= 0xffffffff:
+            raise ValueError("默认参数刷新编号须在 0～4294967295 内")
+
+
+def load_config():
+    return BuildConfig(**json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
+
+
+def source_revision():
+    try:
+        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT,
+                              text=True, capture_output=True)
+    except FileNotFoundError:
+        return "", True
+    sha = head.stdout.strip()
+    if head.returncode or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        return "", True
+    paths = ["d008", SDK.relative_to(ROOT).as_posix(), PATCH.relative_to(ROOT).as_posix(),
+             ":(exclude)d008/tests", ":(exclude,glob)d008/*.md"]
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", *paths],
+                            cwd=ROOT, text=True, capture_output=True)
+    return sha, status.returncode != 0 or bool(status.stdout.strip())
+
+
+def resolve_config(args, saved):
+    cells, chemistry = saved.cells, saved.chemistry
+    if args.profile == "custom":
+        if args.cells is None or args.chemistry is None:
+            raise ValueError("定制装配需同时指定串数与化学体系")
+        cells, chemistry = args.cells, args.chemistry
+    elif args.cells is not None or args.chemistry is not None:
+        raise ValueError("只有 custom 装配可以覆盖串数与化学体系")
+    elif args.profile:
+        count, chemistry = args.profile.split("s-")
+        cells = int(count)
+    overrides = {name: getattr(args, name) for name in ("capacity_dah", "sif", "defaults_id")
+                 if getattr(args, name) is not None}
+    return replace(saved, cells=cells, chemistry=chemistry, **overrides)
+
 
 def resolve_android_sender():
     sys.path.insert(0, str(APP.parent))
@@ -22,36 +89,36 @@ def resolve_android_sender():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=("16s-lfp","20s-nmc","23s-lfp","24s-lfp","custom"), default="16s-lfp")
+    parser.add_argument("--profile", choices=PROFILES, help="仅链接 ELF 时可覆盖源码中的装配")
     parser.add_argument("--cells", type=int)
-    parser.add_argument("--chemistry", choices=("lfp","nmc"))
-    parser.add_argument("--capacity-dah", type=int, default=200, help="首次建档的默认容量（0.1 Ah）")
-    parser.add_argument("--defaults-id", type=int, default=0, help="非零时请求按镜像刷新默认参数")
-    parser.add_argument("--sif", choices=("lishen","lishen-extended","a133"), default="lishen")
+    parser.add_argument("--chemistry", choices=CHEMISTRIES)
+    parser.add_argument("--capacity-dah", type=int, help="默认容量（0.1 Ah）")
+    parser.add_argument("--defaults-id", type=int, help="非零时请求按镜像刷新默认参数")
+    parser.add_argument("--sif", choices=PROTOCOLS)
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--image", type=Path, help="按指定路径导出 BIN，已有文件时拒绝覆盖")
-    images.add_argument("--image-dir", type=Path, help="在指定目录更新所选装配和协议的 BIN")
+    images.add_argument("--image-dir", type=Path, help="在指定目录导出带提交号的 BIN")
     parser.add_argument("--android-ota", action="store_true", help="导出后经既有 Android Sender 请求 OTA")
     args = parser.parse_args()
     if args.android_ota and not args.image_dir:
         parser.error("--android-ota 需同时指定 --image-dir")
     if args.image and args.image.exists():
         parser.error("目标镜像已存在，请使用新的文件名")
-    if args.profile == "custom":
-        if not args.cells or not args.chemistry:
-            parser.error("定制装配需同时指定串数与化学体系")
-        cells, chemistry = args.cells, args.chemistry
-    else:
-        if args.cells is not None or args.chemistry is not None:
-            parser.error("只有 custom 装配可以覆盖串数和化学体系")
-        count, chemistry = args.profile.split("s-")
-        cells = int(count)
-    if not 4 <= cells <= (23 if chemistry == "nmc" else 24):
-        parser.error("装配超出芯片电压或串数范围")
-    if not 1 <= args.capacity_dah <= 10000:
-        parser.error("额定容量超限（0.1～1000.0 Ah）")
-    if not 0 <= args.defaults_id <= 0xffffffff:
-        parser.error("默认参数刷新编号须在 0～4294967295 内")
+    try:
+        saved = load_config()
+        config = resolve_config(args, saved)
+    except (OSError, ValueError, TypeError) as exc:
+        parser.error(str(exc))
+    sha, source_dirty = source_revision()
+    overridden = config != saved
+    make_image = args.image is not None or args.image_dir is not None
+    if make_image and overridden:
+        parser.error("BIN 使用 d008/build_config.json，请先保存并提交所选配置")
+    if make_image and (not sha or source_dirty):
+        parser.error("导出 BIN 前请提交 D008 构建源码及配置，再按同一提交编译")
+    dirty = source_dirty or overridden
+    revision = (sha[:8] + ("-dev" if dirty else "")) if sha else "dev"
+    build_id = int(sha[:8], 16) if sha else 0
     out = Path(tempfile.mkdtemp(prefix="d008-clean-"))
     tool_dir = Path(os.environ.get("TC32_BIN", "C:/TelinkIoTStudio/opt/tc32/bin"))
     compiler = shutil.which("tc32-elf-gcc", path=str(tool_dir)) or shutil.which("tc32-elf-gcc")
@@ -87,26 +154,12 @@ def main():
              "-fno-jump-tables", "-ffunction-sections", "-fdata-sections",
              "-finline-small-functions", "-fms-extensions", "-DCHIP_TYPE=1",
              "-include", str(APP / "board.h")]
-    flags.extend(["-DD008_CELLS=" + str(cells), "-DD008_NMC=" + str(int(chemistry == "nmc")),
-                  "-DD008_CAPACITY_DAH=" + str(args.capacity_dah),
-                  f"-DD008_DEFAULTS_ID={args.defaults_id}u",
-                  "-DD008_LISHEN=" + str(int(args.sif != "a133")),
-                  "-DD008_LISHEN_EXTENDED=" + str(int(args.sif == "lishen-extended")),
-                  "-DAPP_FLASH_PROTECTION_ENABLE=1"])
-    revision, build_id, dirty = "dev", 0, True
-    if shutil.which("git"):
-        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=APP,
-                              text=True, capture_output=True)
-        sha = head.stdout.strip()
-        if head.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
-            revision = sha[:8]
-            build_id = int(revision, 16)
-            status = subprocess.run(["git", "status", "--porcelain"], cwd=APP,
-                                    text=True, capture_output=True)
-            dirty = status.returncode != 0 or bool(status.stdout.strip())
-            if dirty:
-                revision += "-dev"
-    flags.extend([f'-DD008_BUILD_TAG="{revision}"', f"-DD008_BUILD_ID=0x{build_id:08x}u",
+    flags.extend([f"-DD008_CELLS={config.cells}", f"-DD008_NMC={int(config.chemistry == 'nmc')}",
+                  f"-DD008_CAPACITY_DAH={config.capacity_dah}", f"-DD008_DEFAULTS_ID={config.defaults_id}u",
+                  f"-DD008_LISHEN={int(config.sif != 'a133')}",
+                  f"-DD008_LISHEN_EXTENDED={int(config.sif == 'lishen-extended')}",
+                  "-DAPP_FLASH_PROTECTION_ENABLE=1",
+                  f'-DD008_BUILD_TAG="{revision}"', f"-DD008_BUILD_ID=0x{build_id:08x}u",
                   f"-DD008_BUILD_DIRTY={int(dirty)}"])
     objects = []
     for index, source in enumerate(sources):
@@ -125,9 +178,11 @@ def main():
     reserve = values["__SRAM_SIZE"] - values["_ram_use_end_"]
     if values["__SRAM_SIZE"] != 0x848000 or reserve < 3072 or values["_sstored_"] > 0x1f000:
         raise SystemExit("目标超出 TLSR8251 的 RAM 或 APP 槽")
-    if args.image or args.image_dir:
+    if make_image:
         import zlib
-        image = out / "d008.bin"
+        suffix = f"-defaults-{config.defaults_id}" if config.defaults_id else ""
+        filename = f"d008-{config.cells}s-{config.chemistry}-{config.sif}-{revision}{suffix}.bin"
+        image = out / filename
         run([tool("objcopy"), "-O", "binary", str(elf), str(image)])
         checker = SDK / "script/tl_check_fw/tl_check_fw2.exe"
         result = subprocess.run([str(checker), str(image)], cwd=checker.parent, env=env,
@@ -137,9 +192,10 @@ def main():
                 or int.from_bytes(data[24:28], "little") != len(data)
                 or len(data) > 0x1f000 or zlib.crc32(data) != 0xffffffff):
             raise SystemExit("原厂处理后的启动标志、长度或 CRC 不合格")
+        if source_revision() != (sha, False) or load_config() != config:
+            raise SystemExit("构建期间 D008 源码或提交发生变动，请重新编译")
         if args.image_dir:
-            refresh_suffix = f"-defaults-{args.defaults_id}" if args.defaults_id else ""
-            destination = args.image_dir / f"d008-{cells}s-{chemistry}-{args.sif}{refresh_suffix}.bin"
+            destination = args.image_dir / filename
             destination.parent.mkdir(parents=True, exist_ok=True)
             # 同目录替换，避免失败的构建留下半写入的正式 BIN。
             with tempfile.TemporaryDirectory(prefix=".d008-", dir=destination.parent) as staging:
@@ -151,6 +207,7 @@ def main():
             with destination.open("xb") as target:
                 target.write(data)
         print(f"{destination.resolve()}  {len(data)} B")
+        print(f"Git {sha}  SHA256 {sha256(data).hexdigest()}")
     print(f"{elf}  APP={values['_sstored_']} B  main stack={reserve} B", flush=True)
     if args.android_ota:
         sender = resolve_android_sender()
