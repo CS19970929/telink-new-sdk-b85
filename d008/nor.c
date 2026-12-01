@@ -50,6 +50,11 @@ static bool modify(uint32_t addr,const void *data,unsigned n)
     return !(flash_read_status(FLASH_READ_STATUS_CMD_LOWBYTE)&1u) && witness();
 }
 
+unsigned nor_write_chunk(void)
+{
+    return blc_ll_getCurrentState()==BLS_LINK_STATE_CONN ? 16u : 256u;
+}
+
 bool nor_write(uint32_t addr,const void *data,unsigned n)
 {
     return n && n<=256u-(addr&255u) && modify(addr,data,n);
