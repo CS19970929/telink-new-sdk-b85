@@ -5,7 +5,8 @@
 #include "drivers.h"
 #include "stack/ble/ble.h"
 #endif
-#include "registers.h"
+#include "sci_upper.h"
+#include "app.h"
 #include "link.h"
 #include "sif.h"
 
@@ -21,6 +22,8 @@ static uint32_t last_uart_ms,last_frame_ms,last_cell_ms, uart_tx_ms;
 static uint8_t uart_stream[512];
 static unsigned uart_size;
 static bool uart_waiting;
+static uint8_t priority_response[8];
+static unsigned priority_size;
 enum { UART_FRAME_MAX=256, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
 static volatile uint32_t frame_due;
 enum { LISHEN_IDLE_TICKS=16000000 };
@@ -44,7 +47,7 @@ void wired_stop(void)
     cpu_set_gpio_wakeup(RX,Level_High,0); pad_armed=false;
     gpio_set_func(TX,AS_GPIO); gpio_set_output_en(TX,0); gpio_write(TX,0);
     uart_mode=rx_ready=false; edges=0;
-    uart_size=0; uart_waiting=false;
+    uart_size=priority_size=0; uart_waiting=false;
     irq_restore(irq);
 }
 void wired_init(void)
@@ -114,7 +117,7 @@ static bool line_present(void)
     return gpio_read(RX)!=0;
 }
 bool wired_transmitting(void) {return transmitting;}
-bool wired_reply_pending(void) {return uart_mode && uart_tx_is_busy();}
+bool wired_reply_pending(void) {return uart_mode && (uart_tx_is_busy() || priority_size);}
 void wired_pause_frame(void)
 {
     u8 irq=irq_disable();
@@ -155,19 +158,23 @@ bool wired_prepare_suspend(void)
     return true;
 }
 
-/* DMA 可能在 RTU 尾部前报告短空窗，也可能带回多条请求。 */
-static unsigned uart_frame_size(const uint8_t *p,unsigned n)
+static void uart_priority(uint32_t ms)
 {
-    if (n<2) return 0;
-    switch (p[1]) {
-    case 3: case 6: return 8;
-    case 16: return n<7 ? 0 : 9u+p[6];
-    case 0x42:
-        if (n<3) return 0;
-        if (p[2]==1) return 9;
-        if (p[2]==5) return n<7 ? 0 : 9u+p[6];
-        return 7;
-    default: return n<4 ? 0 : n;
+    if (!uart_waiting || priority_size) return;
+    unsigned n=rtu_frame_size(uart_stream,uart_size);
+    if (n>uart_size) return;
+    for (unsigned offset=n;offset<uart_size;) {
+        unsigned available=uart_size-offset;
+        unsigned size=rtu_frame_size(uart_stream+offset,available);
+        if (!size || size>available) return;
+        if (rtu_priority(uart_stream+offset,size)) {
+            priority_size=rtu_channel(&session,uart_stream+offset,size,priority_response,ms);
+            for (unsigned i=0;i<available-size;++i)
+                uart_stream[offset+i]=uart_stream[offset+size+i];
+            uart_size-=size;
+            return;
+        }
+        offset+=size;
     }
 }
 
@@ -177,7 +184,7 @@ static void uart_poll(uint32_t ms)
         unsigned n=rx.size;
         bool parity_error=uart_is_parity_error();
         bool valid=n<=UART_FRAME_MAX && !parity_error;
-        unsigned buffered=uart_frame_size(uart_stream,uart_size);
+        unsigned buffered=rtu_frame_size(uart_stream,uart_size);
         if (!uart_waiting && (!buffered || buffered>uart_size) &&
             (!valid || ms-last_uart_ms>=UART_PARTIAL_MS)) uart_size=0;
         if (valid && n<=sizeof(uart_stream)-uart_size) {
@@ -192,11 +199,20 @@ static void uart_poll(uint32_t ms)
         irq_restore(irq);
         last_uart_ms=ms;
     }
+    uart_priority(ms);
     if (uart_tx_is_busy()) {
         if (ms-uart_tx_ms>=UART_TX_MS) wired_init();
         return;
     }
-    unsigned size=uart_frame_size(uart_stream,uart_size);
+    if (priority_size) {
+        memcpy(tx.data,priority_response,priority_size);
+        tx.size=priority_size;
+        priority_size=0;
+        uart_tx_ms=ms;
+        uart_send_dma((u8 *)&tx);
+        return;
+    }
+    unsigned size=rtu_frame_size(uart_stream,uart_size);
     if (size>UART_FRAME_MAX) uart_size=0;
     else if (size && size<=uart_size) {
         unsigned reply=rtu_channel(&session,uart_stream,size,tx.data,ms);
@@ -226,7 +242,7 @@ void wired_poll(uint32_t ms)
     if (count && count<3 && clock_time()-first_edge>40000u) edges=0;
     irq_restore(irq);
     if (count>=3) {uart_enter(ms);return;}
-    if (transmitting || update_active() || update_preparing()) return;
+    if (transmitting || update_active() || update_preparing() || SystemStatus.shutting_down) return;
     if (!line_present()) {
         if (high_seen) gpio_set_output_en(TX,0);
         high_seen=false; startup=3; identity_count=0; return;
@@ -242,7 +258,7 @@ void wired_poll(uint32_t ms)
     if (startup) type=1;
     else if (identity_count) type=0x3c;
     else if (ms-last_cell_ms>=60000 || !last_cell_ms) type=0x3b;
-    unsigned size=sif_frame(&device,D008_LISHEN,type,wave);
+    unsigned size=sif_frame(D008_LISHEN,type,wave);
     last_frame_ms=ms;
     if (!size) {
         if (D008_LISHEN) frame_due=clock_time()+LISHEN_IDLE_TICKS;

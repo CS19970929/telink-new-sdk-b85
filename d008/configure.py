@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -18,7 +17,7 @@ CHEMISTRIES = {"铁锂 (LFP)": "lfp", "三元 (NMC)": "nmc"}
 PROTOCOLS = {"锂神扩展": "lishen-extended", "锂神标准": "lishen", "A1.3.3": "a133"}
 
 
-def form_config(cells_text, chemistry, capacity_text, protocol, refresh, defaults_id):
+def form_config(cells_text, chemistry, capacity_text, protocol):
     try:
         cells = int(cells_text)
     except ValueError as exc:
@@ -32,15 +31,7 @@ def form_config(cells_text, chemistry, capacity_text, protocol, refresh, default
             raise ValueError("容量最多支持一位小数。")
     except InvalidOperation as exc:
         raise ValueError("请输入有效的额定容量。") from exc
-    number = 0
-    if refresh:
-        try:
-            number = int(defaults_id)
-        except ValueError as exc:
-            raise ValueError("请输入刷新编号，或点击保存时自动生成。") from exc
-        if number == 0:
-            raise ValueError("勾选刷新时，编号须大于 0。")
-    return BuildConfig(cells, chemistry, int(capacity_dah), protocol, number)
+    return BuildConfig(cells, chemistry, int(capacity_dah), protocol)
 
 
 def save_config(config, original):
@@ -74,33 +65,25 @@ def choose_build(editor=None):
     chemistry = tk.StringVar(value=next(label for label, value in CHEMISTRIES.items() if value == saved.chemistry))
     capacity = tk.StringVar(value=f"{saved.capacity_dah / 10:.1f}")
     protocol = tk.StringVar(value=next(label for label, value in PROTOCOLS.items() if value == saved.sif))
-    refresh = tk.BooleanVar(value=bool(saved.defaults_id))
-    defaults_id = tk.StringVar(value=str(saved.defaults_id) if saved.defaults_id else "")
-
-    def selected_config(number):
-        return form_config(cells.get(), CHEMISTRIES[chemistry.get()], capacity.get(),
-                           PROTOCOLS[protocol.get()], refresh.get(), number)
+    def selected_config():
+        return form_config(cells.get(), CHEMISTRIES[chemistry.get()],
+                           capacity.get(), PROTOCOLS[protocol.get()])
 
     def save():
         nonlocal saved
-        number = defaults_id.get().strip()
-        if refresh.get() and not number:
-            number = str(int(time.time()))
         try:
-            config = selected_config(number)
+            config = selected_config()
             save_config(config, saved)
         except (OSError, TypeError, ValueError) as exc:
             messagebox.showerror("保存源码配置失败", str(exc), parent=window)
             return
-        if config.defaults_id:
-            defaults_id.set(str(config.defaults_id))
         saved = config
         messagebox.showinfo("源码配置已保存", "请在 Git 查看 d008/build_config.json 的差异。"
                             "提交后即可编译 BIN 或 OTA。", parent=window)
 
     def start(image, android_ota=False):
         try:
-            if selected_config(defaults_id.get()) != load_config():
+            if selected_config() != load_config():
                 raise ValueError("面板参数尚未保存，请先点击「保存源码配置」。")
         except (OSError, TypeError, ValueError) as exc:
             messagebox.showerror("配置无效", str(exc), parent=window)
@@ -127,21 +110,15 @@ def choose_build(editor=None):
 
     def open_protection_defaults():
         try:
-            subprocess.Popen([editor, "--reuse-window", str(APP / "product.c")], cwd=ROOT)
+            subprocess.Popen([editor, "--reuse-window", str(APP / "parameters.c")], cwd=ROOT)
         except OSError as exc:
             messagebox.showerror("打开保护参数源码失败", str(exc), parent=window)
 
-    number_entry = ttk.Entry(panel, textvariable=defaults_id, state="normal" if refresh.get() else "disabled")
-    ttk.Checkbutton(panel, text="启动后刷新镜像默认参数", variable=refresh,
-                    command=lambda: number_entry.configure(state="normal" if refresh.get() else "disabled")).grid(
-        row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
-    ttk.Label(panel, text="刷新编号（留空时保存自动生成）").grid(row=6, column=0, sticky="w", padx=(0, 14), pady=4)
-    number_entry.grid(row=6, column=1, sticky="ew")
     if editor:
         ttk.Button(panel, text="打开保护参数源码", command=open_protection_defaults).grid(
             row=7, column=1, sticky="e", pady=(6, 0))
     ttk.Label(panel, text="保存源码配置并提交 Git 后，可导出带提交号的 BIN。\n"
-                          "普通 OTA 保留板上配置。刷新编号须大于板上记录。\n"
+                          "普通 OTA 保留客户设置。默认串数改变时，板端应用新串数并重算总压保护。\n"
                           "编译并 OTA 前，请在安卓 App 连接待升级的 D008。").grid(
         row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
     buttons = ttk.Frame(panel)

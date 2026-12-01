@@ -109,7 +109,7 @@ int main(void)
     assert(setup(&p,true)==AFE_OK && Dvc_DeadbandMa()==200 && calibrations==1);
     assert(Dvc_Sample(&p,800,&d)==AFE_OK && d.raw_ma==100 && d.zeroed_ma==0);
     regmap[0x77]=0;
-    assert(Dvc_Sample(&p,1000,&d)==AFE_UNSAFE);
+    assert(Dvc_Sample(&p,1000,&d)==AFE_RESET);
 
     p.OtherElement.u16Sys_CS_Res=1;
     p.OtherElement.u16Sys_CS_Res_Num=10;

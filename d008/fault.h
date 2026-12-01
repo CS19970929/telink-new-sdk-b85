@@ -6,10 +6,10 @@
 #define OVERVOLTAGE (FAULT_BIT(OV)|FAULT_BIT(PACK_OV))
 
 typedef struct {
-    uint32_t since[LIMIT_COUNT][3], load_since, voltage_since[2];
+    uint32_t since[LIMIT_COUNT][3], load_since, occ_since, voltage_since[2];
     uint16_t active[3], pending[3];
     uint8_t hardware, voltage_recovering;
-    bool load_tracking;
+    bool load_tracking, occ_tracking;
 } Protection;
 
 void Protection_Gap(Protection *state);

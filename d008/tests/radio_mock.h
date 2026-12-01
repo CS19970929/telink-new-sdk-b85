@@ -99,3 +99,10 @@ static void flash_read_page(u32 address,u32 size,u8 *value)
 #define bls_ll_setAdvEnable(n) ((void)(n))
 static int otaWrite(void *packet);
 static unsigned blc_gatt_pushHandleValueNotify(unsigned handle,unsigned attr,const u8 *p,unsigned n);
+
+static uint32_t mock_tick;
+static uint32_t clock_time(void) {return mock_tick;}
+static bool clock_time_exceed(uint32_t start,unsigned us)
+{
+    return mock_tick-start>16u*us;
+}

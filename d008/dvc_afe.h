@@ -1,7 +1,7 @@
 #pragma once
 #include "parameters.h"
 
-typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_SERIES_MISMATCH } AfeResult;
+typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_RESET, AFE_SERIES_MISMATCH } AfeResult;
 typedef struct {
     uint32_t current_tick;
     int32_t raw_ma, zeroed_ma;

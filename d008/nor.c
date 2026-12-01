@@ -2,7 +2,7 @@
 #include "drivers.h"
 #include "stack/ble/ble.h"
 #include "vendor/common/ble_flash.h"
-#include "store.h"
+#include "flash_store.h"
 #include "link.h"
 
 static bool allowed(uint32_t addr, unsigned n)

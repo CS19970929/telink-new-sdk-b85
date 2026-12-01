@@ -4,24 +4,38 @@
 #include <stdio.h>
 
 static bool pending_result, checkpoint_error;
-static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
-Device device;
+static unsigned requests, long_requests, urgent_requests, checkpoint_calls, wanted_checkpoints, prepared, finished;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
-void device_prepare_ota(void) {++prepared;}
-bool device_busy(void) {return false;}
-void device_release_ota(void) {}
+void App_PrepareOta(uint32_t ms) {(void)ms;++prepared;}
+bool App_Busy(void) {return false;}
+void App_FinishOta(void) {++finished;}
+void App_ReclaimFlash(void) {}
 void wired_pause_frame(void) {}
-SaveStep device_checkpoint(bool *saved)
+SaveStep App_Checkpoint(uint32_t ms)
 {
-    *saved=true;
+    (void)ms;
     ++checkpoint_calls;
     if (checkpoint_error) return SAVE_ERROR;
     if (pending_result) return SAVE_WAIT;
     return checkpoint_calls<wanted_checkpoints ? SAVE_MORE : SAVE_DONE;
 }
+unsigned rtu_frame_size(const uint8_t *p,unsigned n)
+{
+    if (n<2) return 0;
+    return p[1]==16 ? (n<7 ? 0 : 9u+p[6]) : 8;
+}
+bool rtu_priority(const uint8_t *p,unsigned n) {return n==8 && p[1]==6 && p[2]==0x11 && p[3]==3;}
+
 unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint32_t ms)
 {
     (void)s;(void)ms;
+    if (rtu_priority(p,n)) {
+        ++urgent_requests; memcpy(out,p,n); return n;
+    }
+    if (p[1]==16) {
+        assert(n==93 && p[2]==0x22 && p[6]==84 && p[92]==0x2a);
+        ++long_requests; memcpy(out,p,8); return 8;
+    }
     const uint8_t read[]={1,3,0x21,0,0,65,0,0};
     assert(n==sizeof(read) && !memcmp(read,p,n));
     ++requests;
@@ -91,6 +105,29 @@ int main(void)
     assert(!product_radio_request_pending() && notices==7 && notification_size==135 && requests==2);
     for (unsigned i=0;i<135;++i) assert(notifications[i]==i);
 
+    uint8_t long_write[93]={1,16,0x22,0,0,42,84};
+    long_write[92]=0x2a;
+    packet.att.l2capLen=53;
+    memcpy(value,long_write,50);
+    receive(&packet.att);
+    assert(!product_radio_request_pending());
+    mock_tick+=16000;
+    packet.att.l2capLen=46;
+    memcpy(value,long_write+50,43);
+    receive(&packet.att);
+    assert(product_radio_request_pending());
+    product_radio_poll(70);
+    assert(long_requests==1 && notification_size==143);
+    packet.att.l2capLen=11;
+    memcpy(value,read,8); receive(&packet.att);
+    pending_result=true; product_radio_poll(71);
+    const uint8_t off[]={1,6,0x11,3,0,3,0,0};
+    memcpy(value,off,8); receive(&packet.att);
+    product_radio_poll(72);
+    assert(urgent_requests==1 && request_size==8 && notification_size==151);
+    pending_result=false;
+    rtu_reset(&session); request_size=0;
+
     packet.att.l2capLen=5;
     value[0]=1; value[1]=255;
     wanted_checkpoints=100;
@@ -101,9 +138,9 @@ int main(void)
         assert(!update_active() && !ota_calls);
     }
     product_radio_poll(199);
-    assert(update_active() && ota_calls==1 && prepared==2 && !last_manual_latency);
+    assert(update_active() && ota_calls==1 && prepared==1 && !last_manual_latency);
     ota_result(OTA_WRITE_FLASH_ERR);
-    assert(!update_active() && flash_locked && last_manual_latency==12);
+    assert(!update_active() && flash_locked && last_manual_latency==12 && finished==1);
     assert(restored_interval==24 && restored_latency==12 && restored_timeout==500);
 
     value[0]=1;
@@ -121,7 +158,7 @@ int main(void)
     disconnected(0,NULL,0);
     pending_result=false;
     product_radio_poll(900);
-    assert(!ota_offline_retry && flash_locked && ota_calls==2);
+    assert(!reclaim_due && flash_locked && ota_calls==2);
     ota_program_offset=0x40000;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
@@ -148,5 +185,5 @@ int main(void)
     assert(update_active() && !flash_locked);
     stack_flash(FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END,0,0x3f000);
     assert(update_active() && flash_locked); /* 重启前业务 Flash 继续暂缓。 */
-    puts("PASS BLE: MTU 65, seven notifications, checkpoint, OTA disconnect and SDK flash finish");
+    puts("PASS BLE: MTU 65, long fragmented frames, priority close, checkpoint and SDK flash finish");
 }

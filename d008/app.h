@@ -23,7 +23,7 @@ extern BmsErrors System_ErrFlag;
 void InitFlashData(void);
 void InitAFE(void);
 void App_AFE_Init(uint32_t ms);
-void App_AFEGet(uint32_t tick,uint32_t ms);
+void App_AFEGet(uint32_t tick,uint32_t ms,bool missed_cycle);
 void App_CellBalance(uint32_t ms);
 void App_SleepDeal(uint32_t ms);
 void App_LogRecord(uint32_t ms);

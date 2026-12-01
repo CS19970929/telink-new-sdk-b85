@@ -28,7 +28,6 @@ class BuildConfig:
     chemistry: str
     capacity_dah: int
     sif: str
-    defaults_id: int
 
     def __post_init__(self):
         if self.chemistry not in CHEMISTRIES:
@@ -40,8 +39,6 @@ class BuildConfig:
             raise ValueError("额定容量超限（0.1～1000.0 Ah）")
         if self.sif not in PROTOCOLS:
             raise ValueError("一线通协议无效")
-        if type(self.defaults_id) is not int or not 0 <= self.defaults_id <= 0xffffffff:
-            raise ValueError("默认参数刷新编号须在 0～4294967295 内")
 
 
 def load_config():
@@ -75,7 +72,7 @@ def resolve_config(args, saved):
     elif args.profile:
         count, chemistry = args.profile.split("s-")
         cells = int(count)
-    overrides = {name: getattr(args, name) for name in ("capacity_dah", "sif", "defaults_id")
+    overrides = {name: getattr(args, name) for name in ("capacity_dah", "sif")
                  if getattr(args, name) is not None}
     return replace(saved, cells=cells, chemistry=chemistry, **overrides)
 
@@ -93,7 +90,6 @@ def main():
     parser.add_argument("--cells", type=int)
     parser.add_argument("--chemistry", choices=CHEMISTRIES)
     parser.add_argument("--capacity-dah", type=int, help="默认容量（0.1 Ah）")
-    parser.add_argument("--defaults-id", type=int, help="非零时请求按镜像刷新默认参数")
     parser.add_argument("--sif", choices=PROTOCOLS)
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--image", type=Path, help="按指定路径导出 BIN，已有文件时拒绝覆盖")
@@ -119,7 +115,7 @@ def main():
     dirty = source_dirty or overridden
     revision = (sha[:8] + ("-dev" if dirty else "")) if sha else "dev"
     build_id = int(sha[:8], 16) if sha else 0
-    out = Path(tempfile.mkdtemp(prefix="d008-clean-"))
+    out = Path(tempfile.mkdtemp(prefix="d008-classic-"))
     tool_dir = Path(os.environ.get("TC32_BIN", "C:/TelinkIoTStudio/opt/tc32/bin"))
     compiler = shutil.which("tc32-elf-gcc", path=str(tool_dir)) or shutil.which("tc32-elf-gcc")
     if not compiler:
@@ -144,8 +140,9 @@ def main():
                  "vendor/common/user_config.c"):
         sources.append(SDK / name)
     sources.extend(APP / (name + ".c") for name in
-                   ("product", "dvc_bus", "afe", "control", "soc", "store", "nor",
-                    "history", "device", "registers", "rtu", "radio", "sif", "wired"))
+                   ("classic", "parameters", "dvc_bus", "dvc_afe", "data_deal", "fault",
+                    "soc_classic", "flash_store", "classic_upgrade", "log_record", "nor",
+                    "app", "sci_upper", "radio", "sif", "wired"))
     sources.extend(SDK / path for path in ("drivers/B85/i2c.c", "drivers/B85/uart.c",
                                            "vendor/common/flash_prot.c"))
     sources.extend(sorted((SDK / "drivers/B85/flash").glob("flash_mid*.c")))
@@ -155,7 +152,7 @@ def main():
              "-finline-small-functions", "-fms-extensions", "-DCHIP_TYPE=1",
              "-include", str(APP / "board.h")]
     flags.extend([f"-DD008_CELLS={config.cells}", f"-DD008_NMC={int(config.chemistry == 'nmc')}",
-                  f"-DD008_CAPACITY_DAH={config.capacity_dah}", f"-DD008_DEFAULTS_ID={config.defaults_id}u",
+                  f"-DD008_CAPACITY_DAH={config.capacity_dah}",
                   f"-DD008_LISHEN={int(config.sif != 'a133')}",
                   f"-DD008_LISHEN_EXTENDED={int(config.sif == 'lishen-extended')}",
                   "-DAPP_FLASH_PROTECTION_ENABLE=1",
@@ -180,12 +177,11 @@ def main():
         raise SystemExit("目标超出 TLSR8251 的 RAM 或 APP 槽")
     if make_image:
         import zlib
-        suffix = f"-defaults-{config.defaults_id}" if config.defaults_id else ""
-        filename = f"d008-{config.cells}s-{config.chemistry}-{config.sif}-{revision}{suffix}.bin"
+        filename = f"d008-classic-{config.cells}s-{config.chemistry}-{config.sif}-{revision}.bin"
         image = out / filename
         run([tool("objcopy"), "-O", "binary", str(elf), str(image)])
         checker = SDK / "script/tl_check_fw/tl_check_fw2.exe"
-        result = subprocess.run([str(checker), str(image)], cwd=checker.parent, env=env,
+        result = subprocess.run([str(checker), str(image)], cwd=out, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
         data = image.read_bytes()
         if (b"done" not in result.stdout.lower() or data[8:12] != b"KNLT"

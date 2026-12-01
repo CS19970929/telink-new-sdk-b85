@@ -220,7 +220,7 @@ AfeResult Dvc_Sample(const BmsParameters *p,uint32_t ms,DvcReading *out)
     uint8_t header[7], therm[10], cells[16], watchdog;
     reverse_direction=0;
     if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
-    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
+    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_RESET;
     if (!dvc_read(0,header,7)) return AFE_ERROR;
     out->current_tick=dvc_ticks();
     out->alarms=header[0];

@@ -38,7 +38,7 @@ def reference_code(root):
         parts.append(item(source(root, file), rf"^struct\s+{name}\s*\{{", True))
     parts.append(item(source(root, "ProductionID.h"), r"^typedef struct").replace(
         "}", "} PRODUCTION_ID_INFO;", 1))
-    handlers = ("Sci_Deal_ReadRegs_0x03", "Sci_ACK_0x03_ReadRegs_LCD",
+    handlers = ("CRC_verify", "Sci_Deal_ReadRegs_0x03", "Sci_ACK_0x03_ReadRegs_LCD",
                 "Sci_ACK_0x03_ReadRegs_Data", "Sci_ACK_0x03_RW_Data_Pro",
                 "Sci_ACK_0x03_RW_Data_Cali", "Sci_ACK_0x03_RW_Data_Other",
                 "Sci_ACK_0x03_RW_Data_OtherCanAdd", "Sci_ACK_0x03")
@@ -64,6 +64,8 @@ typedef int16_t INT16;
 #define TEMP_NUM 10
 #define RS485_MAX_BUFFER_SIZE 251
 #define RS485_ACK_POS 0
+#define RS485_ACK_NEG 1
+#define RS485_ERROR_CRC_ERROR 2
 #define RS485_STA_TX_COMPLETE 3
 #define RS485_SLAVE_ADDR 1
 #define RS485_ADDR_RW_CALIB 0x2000
@@ -138,13 +140,19 @@ static void setup(void)
 int main(void)
 {
     setup();
-    unsigned id, reg, count;
-    while (scanf("%u %u %u", &id, &reg, &count)==3) {
+    unsigned byte;
+    while (scanf("%2x",&byte)==1) {
         struct RS485MSG s={0};
         UINT8 *p=s.u16Buffer;
-        p[0]=id;p[1]=3;p[2]=reg>>8;p[3]=reg;p[4]=count>>8;p[5]=count;
+        p[0]=byte;
+        for (unsigned i=1;i<8;++i) {
+            assert(scanf("%2x",&byte)==1);
+            p[i]=byte;
+        }
+        s.ptr_no=8;
         s.enRs485CmdType=RS485_CMD_READ_REGS;
-        Sci_Deal_ReadRegs_0x03(&s);
+        CRC_verify(&s);
+        if (s.AckType==RS485_ACK_POS) Sci_Deal_ReadRegs_0x03(&s);
         Sci_ACK_0x03(&s);
         for (unsigned i=0;i<s.AckLenth;++i) printf("%02x",p[i]);
         putchar('\n');
@@ -160,9 +168,7 @@ def compare(source_root, firmware_test, compiler, env):
         raise ValueError(f"A002 reference must be {SHA}")
     pairs = [line.split() for line in subprocess.check_output(
         [str(firmware_test), "--reference"], env=env, text=True).splitlines()]
-    requests = [bytes.fromhex(request) for request, _ in pairs]
-    commands = "".join(f"{p[0]} {int.from_bytes(p[2:4], 'big')} {int.from_bytes(p[4:6], 'big')}\n"
-                       for p in requests)
+    commands = "\n".join(request for request, _ in pairs)
     with tempfile.TemporaryDirectory(prefix="d008-a002-wire-") as temporary:
         c = Path(temporary) / "a002.c"
         exe = Path(temporary) / ("a002.exe" if os.name == "nt" else "a002")

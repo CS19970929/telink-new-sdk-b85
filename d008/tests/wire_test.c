@@ -4,15 +4,26 @@
 #include <assert.h>
 #include <stdio.h>
 
-Device device;
+BmsParameters Parameters;
+CellInfoReport g_stCellInfoReport;
+SocEstimate SOC_Enhance_Element;
+Protection FaultState;
+BmsStatus SystemStatus;
 static bool updating;
-static unsigned mock_rtu_size, rtu_calls;
+static unsigned mock_rtu_size, rtu_calls, priority_calls;
+unsigned rtu_frame_size(const uint8_t *p,unsigned n) {(void)p;return n>=2 ? 8 : 0;}
+bool rtu_priority(const uint8_t *p,unsigned n) {return n==8 && p[2]==0x11 && p[3]==3;}
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
 bool update_active(void) {return updating;}
 bool update_preparing(void) {return false;}
 unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint32_t ms)
 {
-    (void)s; (void)p; (void)n; (void)out; (void)ms;
+    (void)s; (void)ms;
+    if (rtu_priority(p,n)) {
+        ++priority_calls;
+        memcpy(out,p,n);
+        return n;
+    }
     ++rtu_calls;
     return mock_rtu_size;
 }
@@ -31,15 +42,15 @@ static void expected_frame(const uint8_t data[6])
     for (unsigned i=0;i<48;++i) {
         unsigned bit=(data[i/8]>>(7-i%8))&1;
         for (unsigned j=0;j<12;++j) half_ms(j>=(bit?4:8));
-        device.soc.state.percent=90;
+        Soc_SetPercent(&SOC_Enhance_Element,90);
     }
     for (unsigned i=0;i<54;++i) half_ms(i>=50);
     assert(!transmitting && !wired_busy() && !(reg_tmr_ctrl&FLD_TMR0_EN));
 }
 int main(void)
 {
-    device.valid=device.soc.initialized=true; device.soc.state.percent=50;
-    device.sample.sum_mv=48000; device.sample.temp_x10[NTC_BAT1]=300;
+    SystemStatus.sample_ok=true; Soc_Init(&SOC_Enhance_Element,200);
+    g_stCellInfoReport.sum_mv=48000; g_stCellInfoReport.u16TempMax=300;
     simulated_tick=UINT32_MAX-15000000; wired_init(); pin_rx=0;
     wired_poll(0); assert(wired_prepare_suspend() && wake_enabled && wake_pol==Level_High);
     pin_rx=1; wired_poll(0); assert(!wired_busy() && !wake_enabled);
@@ -57,7 +68,7 @@ int main(void)
     assert(simulated_tick-start==1379u*16000);
     const uint8_t second[]={0,90,48,246,0,0x80};
     expected_frame(second);
-    device.valid=false; simulated_tick+=16000000;
+    SystemStatus.sample_ok=false; simulated_tick+=16000000;
     wired_poll(3758); assert(!transmitting && !wired_busy());
     pin_rx=0; wired_poll(3759); assert(!tx_enable && !wired_busy());
     for (unsigned i=0;i<3;++i) {
@@ -73,6 +84,10 @@ int main(void)
     mock_rtu_size=RTU_PENDING;
     wired_poll(3762);
     assert(!rx_ready && uart_size==16 && uart_waiting && rtu_calls==1);
+    const uint8_t off[]={1,6,0x11,3,0,3,0,0};
+    memcpy(rx.data,off,8); rx.size=8; rx_ready=true;
+    wired_poll(3762);
+    assert(priority_calls==1 && uart_waiting && uart_size==16 && !memcmp(tx.data,off,8));
     mock_rtu_size=8; wired_poll(3763);
     assert(!uart_waiting && uart_size==8 && rtu_calls==2 && tx.size==8);
     wired_poll(3764);
@@ -87,7 +102,7 @@ int main(void)
     wired_poll(3772);
     assert(rtu_calls==4 && tx.size==8);
     wired_poll(13772); assert(!uart_mode && !wired_busy());
-    pin_rx=1; device.valid=true;
+    pin_rx=1; SystemStatus.sample_ok=true;
     wired_poll(14000); simulated_tick+=16000000;
     wired_poll(15000); assert(wired_transmitting());
     updating=true; wired_pause_frame();

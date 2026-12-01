@@ -1,69 +1,63 @@
-"""编译真实业务源码。主机可执行文件和日志均放临时目录。"""
+"""编译并运行 Classic 固件真实业务源码，主机产物放用户临时区。"""
+import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
+from classic_reference import compare
+
 ROOT = Path(__file__).resolve().parents[1]
-LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"]
-CASES = {
-    "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
-    "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"],
-    "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
-    "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
-    "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
-    "storage": ["store", "product"], "history": ["history"],
-    "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
-}
-LIFECYCLE_SCENARIOS = (
-    (), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
-    ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
-    ("ota-priority",),
+PARAMETERS = ["classic", "parameters"]
+SOC = ["soc_classic", "meter"]
+FLASH = PARAMETERS + SOC + ["flash_store", "log_record", "classic_upgrade"]
+SCI = PARAMETERS + SOC + ["fault", "log_record", "sci_upper"]
+APP = FLASH + ["app", "data_deal", "fault", "sci_upper"]
+CASES = (
+    ("meter", ["meter"], [], ((),)),
+    ("wide", ["sdk/wide"], [], ((),)),
+    ("dvc_bus", ["dvc_bus"], ["-I", str(ROOT / "tests/dvc_sdk")], ((),)),
+    ("classic_afe", PARAMETERS + ["dvc_afe", "data_deal", "fault"], [], ((),)),
+    ("classic_soc", PARAMETERS + SOC, [], ((),)),
+    ("classic_flash", FLASH, [], ((),)),
+    ("classic_protocol", SCI, [], ((),)),
+    ("classic_app", APP, ["-I", str(ROOT / "tests/lifecycle_sdk")],
+     tuple((s,) for s in ("normal", "series", "rollback", "protection", "ota", "storage",
+                          "sleep1", "sleep2", "sleep3", "no-afe", "upgrade"))),
+    ("classic_app-23s", APP, ["-I", str(ROOT / "tests/lifecycle_sdk"), "-DD008_CELLS=23"],
+     (("upgrade",),)),
+    ("lishen", ["sif", *SOC], ["-DD008_LISHEN_EXTENDED=0"], ((),)),
+    ("lishen-extended", ["sif", *SOC], ["-DD008_LISHEN_EXTENDED=1"], ((),)),
+    ("wire", ["sif", *SOC], ["-DD008_LISHEN_EXTENDED=0"], ((),)),
+    ("radio", [], ["-Wno-missing-field-initializers"], ((),)),
 )
 
+
 def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--a002", type=Path, help="指定提交的 A002 源码工作树")
+    args = cli.parse_args()
     compiler = os.environ.get("HOST_CC") or shutil.which("cc") or shutil.which("gcc")
     if not compiler and os.name == "nt":
         compiler = "C:/qp/qtools/MinGW32/bin/cc.exe"
-    env = os.environ.copy()
+    if not compiler:
+        cli.error("请设置 HOST_CC")
+    env = dict(os.environ)
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
-    with tempfile.TemporaryDirectory(prefix="d008-host-") as out:
-        for name, units in CASES.items():
-            case = "lifecycle" if name.startswith("lifecycle") else {"lishen_extended": "lishen"}.get(name, name)
-            exe = Path(out) / (name + (".exe" if os.name == "nt" else ""))
-            sdk_mock = ["-I", str(ROOT / "tests" / "dvc_sdk")] if name == "dvc_bus" else []
-            if case == "lifecycle":
-                sdk_mock = ["-I", str(ROOT / "tests" / "lifecycle_sdk")]
-            identity = ["-DD008_BUILD_ID=0x1234abcdu", "-DD008_BUILD_DIRTY=1"] if name == "commands" else []
-            policy = ["-DD008_CONFIG_UPDATES=D008_UPDATE(UPDATE_CAPACITY,1,capacity_dah,uint16_t,300),"
-                      "D008_UPDATE(UPDATE_HW_SC,2,hw_sc_a10,uint16_t,5200),"
-                      "D008_UPDATE(UPDATE_SW_OV,1,sw[OV].trip,uint16_t,3650),"
-                      "D008_UPDATE(UPDATE_SLEEP,3,sleep_low_minutes,uint16_t,90),"
-                      "D008_UPDATE(UPDATE_ENDPOINTS,4,full_mv,uint16_t,3520,2630),"] if name == "policy" else []
-            if name == "lifecycle_updates":
-                policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
-                          "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42", "-DD008_LOG_CLEAR_ID=13"]
-            if name == "lifecycle_refresh":
-                policy = ["-DD008_DEFAULTS_ID=17", "-DD008_CAPACITY_DAH=240"]
-            if name == "radio":
-                sdk_mock=["-Wno-missing-field-initializers"]
-            subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,
-                            "-DD008_LISHEN_EXTENDED=" + str(int(name == "lishen_extended")),
-                            "-DD008_CELLS=" + ("23" if name in ("lifecycle_preserve", "lifecycle_refresh") else "16"),
-                            "-DD008_NMC=0", "-I", str(ROOT),
-                            str(ROOT / "tests" / (case + "_test.c")),
+    with tempfile.TemporaryDirectory(prefix="d008-classic-host-") as output:
+        for name, units, options, scenarios in CASES:
+            exe = Path(output) / (name + (".exe" if os.name == "nt" else ""))
+            case = name.split("-")[0]
+            subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                            *options, "-I", str(ROOT), str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
-                           cwd=out, env=env, check=True)
-            scenarios = LIFECYCLE_SCENARIOS if name == "lifecycle" else ((),)
-            if name == "lifecycle_updates":
-                scenarios = (("updates",),)
-            if name == "lifecycle_preserve":
-                scenarios = (("defaults-preserve",),)
-            if name == "lifecycle_refresh":
-                scenarios = (("defaults-refresh",),)
-            for args in scenarios:
-                subprocess.run([str(exe), *args], cwd=out, env=env, check=True)
+                           cwd=output, env=env, check=True)
+            for scenario in scenarios:
+                subprocess.run([str(exe), *scenario], cwd=output, env=env, check=True)
+            if name=="classic_protocol" and args.a002:
+                compare(args.a002.resolve(), exe, compiler, env)
+
 
 if __name__ == "__main__":
     main()

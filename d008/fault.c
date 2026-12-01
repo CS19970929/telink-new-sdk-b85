@@ -6,7 +6,7 @@ void Protection_Gap(Protection *state)
 {
     /* 间断重算确认时间，保护锁存只在有效采样中解除。 */
     state->pending[0]=state->pending[1]=state->pending[2]=0;
-    state->load_tracking=false;
+    state->load_tracking=state->occ_tracking=false;
     state->voltage_recovering=0;
 }
 
@@ -83,9 +83,11 @@ uint8_t Protection_Ack(Protection *s,const BmsParameters *p,const CellInfoReport
     if (load_removed && !(r->fet&DISCHARGE) && !r->ma && !reverse_direction) {
         if (!s->load_tracking) {s->load_tracking=true; s->load_since=ms;}
     } else s->load_tracking=false;
-    if (reverse_direction==CHARGE || (s->load_tracking && ms-s->load_since>=DVC_LOAD_RELEASE_MS))
-        ack|=OCD|SCD;
-    if (reverse_direction==DISCHARGE) ack|=OCC;
+    if (s->load_tracking && ms-s->load_since>=DVC_LOAD_RELEASE_MS) ack|=OCD|SCD;
+    if ((s->hardware&OCC) && reverse_direction==DISCHARGE) {
+        if (!s->occ_tracking) {s->occ_tracking=true; s->occ_since=ms;}
+        if (ms-s->occ_since>=DVC_LOAD_RELEASE_MS) ack|=OCC;
+    } else s->occ_tracking=false;
     return ack&s->hardware;
 }
 
