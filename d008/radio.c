@@ -81,7 +81,7 @@ static int receive(void *packet)
 static int ota_receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (device_powering_down() || !update_layout() || p->l2capLen<5) return 0;
+    if (p->l2capLen<5 || (!ble_updating && !update_layout())) return 0;
     const u8 *v=(const u8 *)&p->value;
     unsigned cmd=v[0]|((unsigned)v[1]<<8);
     if (cmd==CMD_OTA_START || cmd==CMD_OTA_START_EXT) {
@@ -141,10 +141,11 @@ static void ota_checkpoint_poll(uint32_t ms)
 {
     bool connected=blc_ll_getCurrentState()==BLS_LINK_STATE_CONN;
     if (ota_stage==OTA_START_QUEUED) {
-        if (!connected || !device_prepare_ota()) {
+        if (!connected) {
             ota_prepare_failed(OTA_FLOW_ERR);
             return;
         }
+        device_prepare_ota();
         wired_pause_frame();
         ota_stage=OTA_SAVING;
         ota_offline_retry=ota_soc_saved=false;
@@ -176,8 +177,10 @@ static void ota_checkpoint_poll(uint32_t ms)
     ota_offline_retry=false;
     if (starting) {
         /* 业务保存失败或达到时限时，仍按 APP 槽校验进入恢复升级。 */
-        if (connected && device_prepare_ota()) otaWrite(&ota_start_request.packet);
-        else ota_prepare_failed(OTA_FLOW_ERR);
+        if (connected) {
+            device_prepare_ota();
+            otaWrite(&ota_start_request.packet);
+        }
         device_release_ota();
     }
 }

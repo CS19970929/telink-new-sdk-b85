@@ -111,49 +111,51 @@ static void independent_initialization(void)
     memcpy(baseline,flash,sizeof(flash));
     for (unsigned cut=0;cut<=4096+17+sizeof(defaults);++cut) {
         memcpy(flash,baseline,sizeof(flash));
-        assert(store_open_config(&readback,&defaults)==STORE_BAD);
+        assert(store_open_config(&readback)==STORE_BAD);
         budget=(int)cut;
         bool committed=store_append(CONFIG_DATA,&defaults,sizeof(defaults));
         budget=-1;
-        assert(store_open_config(&readback,&defaults)==(committed?STORE_VALID:STORE_BAD));
+        assert(store_open_config(&readback)==(committed?STORE_VALID:STORE_BAD));
         assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
-        assert(store_open_config(&readback,&defaults)==STORE_VALID);
+        assert(store_open_config(&readback)==STORE_VALID);
         assert(!memcmp(&defaults,&readback,sizeof(defaults)));
         assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
     }
     fail_read=0x41000;
-    assert(store_open_config(&readback,&defaults)==STORE_IO_ERROR);
+    assert(store_open_config(&readback)==STORE_IO_ERROR);
     assert(!store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
     fail_read=0;
-    assert(store_open_config(&readback,&defaults)==STORE_VALID);
+    assert(store_open_config(&readback)==STORE_VALID);
     Config invalid=defaults;
     invalid.capacity_dah=0;
     assert(store_append(CONFIG_DATA,&invalid,sizeof(invalid)));
-    assert(store_open_config(&readback,&defaults)==STORE_VALID);
+    assert(store_open_config(&readback)==STORE_VALID);
     assert(readback.capacity_dah==defaults.capacity_dah);
     assert(store_append(CONFIG_DATA,&wrong,sizeof(wrong)));
-    assert(store_open_config(&readback,&defaults)==STORE_CONFLICT);
-    assert(!store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
+    assert(store_open_config(&readback)==STORE_VALID);
+    assert(!memcmp(&wrong,&readback,sizeof(wrong)));
 
     memcpy(flash,baseline,sizeof(flash));
-    assert(store_open_config(&readback,&defaults)==STORE_BAD);
+    assert(store_open_config(&readback)==STORE_BAD);
     assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
     assert(store_prepare_space(CONFIG_DATA));
     unsigned spare=flash[511]==0x3c ? 4096 : 0;
     for (unsigned i=spare;i<spare+4096;++i) assert(flash[i]==255);
-    assert(store_open_config(&readback,&defaults)==STORE_VALID);
+    assert(store_open_config(&readback)==STORE_VALID);
     assert(!memcmp(&defaults,&readback,sizeof(defaults)));
     assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
-    puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly gate");
+    puts("NOR: old format take-over, spare recovery, power cuts, invalid fallback and full CONFIG preservation");
 }
 
-static void series_change_commit(void)
+static void defaults_commit(void)
 {
     Config before, next, loaded;
     config_defaults(&before,16,false);
     config_defaults(&next,23,false);
     memset(flash,255,sizeof(flash));
-    assert(store_open_config(&loaded,&before)==STORE_BLANK);
+    before.gain_ppm=998000;
+    before.update_id[UPDATE_SLEEP]=1;
+    assert(store_open_config(&loaded)==STORE_BLANK);
     for (unsigned i=0;i<16;++i) {
         before.capacity_dah=250+i;
         assert(store_append(CONFIG_DATA,&before,sizeof(before)));
@@ -162,21 +164,25 @@ static void series_change_commit(void)
     const unsigned cut_at[]={0,4095,4096,4351,4352,4391,4392,4393};
     for (unsigned i=0;i<sizeof(cut_at)/sizeof(*cut_at);++i) {
         memcpy(flash,baseline,sizeof(flash));
-        assert(store_open_config(&loaded,&next)==STORE_SERIES_CHANGE);
-        assert(loaded.cells==23 && loaded.capacity_dah==before.capacity_dah);
+        assert(store_open_config(&loaded)==STORE_VALID && !memcmp(&before,&loaded,sizeof(before)));
+        assert(config_apply_defaults(&loaded,&next,42));
+        assert(loaded.cells==23 && loaded.capacity_dah==next.capacity_dah);
+        assert(loaded.gain_ppm==before.gain_ppm && loaded.update_id[UPDATE_SLEEP]==1);
         assert(!memcmp(flash,baseline,sizeof(flash)));
         budget=cut_at[i];
         bool committed=store_append(CONFIG_DATA,&loaded,sizeof(loaded));
         budget=-1;
         assert(committed==(cut_at[i]==4393));
         assert(!memcmp(flash+4096,baseline+4096,sizeof(flash)-4096));
-        assert(store_open_config(&loaded,&before)==(committed?STORE_SERIES_CHANGE:STORE_VALID));
-        assert(!memcmp(&loaded,&before,sizeof(before)));
-        assert(store_open_config(&loaded,&next)==(committed?STORE_VALID:STORE_SERIES_CHANGE));
+        assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==(committed?23:16));
+        assert(loaded.update_id[UPDATE_DEFAULTS]==(committed?42u:0u));
+        if (!committed) assert(config_apply_defaults(&loaded,&next,42));
         assert(store_append(CONFIG_DATA,&loaded,sizeof(loaded)));
-        assert(store_open_config(&loaded,&next)==STORE_VALID && loaded.cells==23);
+        assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==23);
+        assert(!config_apply_defaults(&loaded,&before,42));
+        assert(!config_apply_defaults(&loaded,&before,41));
     }
-    puts("NOR: series changes preserve the original CONFIG through rollover and power cuts");
+    puts("NOR: defaults and receipt commit atomically across sector rollover and interruption");
 }
 
 static void deferred_commit(void)
@@ -204,7 +210,7 @@ static void deferred_second_page(void)
     memset(programs,0,sizeof(programs));
     Config defaults, readback;
     config_defaults(&defaults,16,false);
-    assert(store_open_config(&readback,&defaults)==STORE_BLANK);
+    assert(store_open_config(&readback)==STORE_BLANK);
     refuse_second=true;
     for (unsigned i=0;i<100;++i) {
         assert(!store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
@@ -215,7 +221,7 @@ static void deferred_second_page(void)
     assert(programs[0]==2);
     refuse_marker=false;
     assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)) && programs[0]==3);
-    assert(store_open_config(&readback,&defaults)==STORE_VALID);
+    assert(store_open_config(&readback)==STORE_VALID);
 }
 
 static void domain_cuts(Domain domain,unsigned record_bytes,unsigned sector,unsigned slots)
@@ -328,7 +334,7 @@ int main(void)
     deferred_second_page();
     prepare_soc_space();
     independent_initialization();
-    series_change_commit();
+    defaults_commit();
     wear(CONFIG_DATA,0,8,10000);
     wear(SOC_DATA,4,64,100000);
     wear(EVENT_DATA,12,128,250000);

@@ -76,7 +76,7 @@ static void encode(Domain d,const void *data,unsigned size,uint32_t sequence,uin
     put32(slot+12+size,crc(slot,12+size));
 }
 
-static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assembly)
+static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config)
 {
     uint8_t slot[512];
     if ((unsigned)d>=DOMAIN_COUNT || !size || size>(unsigned)stride[d]-17) return STORE_BAD;
@@ -87,7 +87,6 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
         log_epoch=log_update=log_factory=0;
     }
     bool dirty=false;
-    uint32_t conflict_address=0, conflict_seq=0;
     for (unsigned sector=0;sector<2;++sector) {
         for (unsigned off=0;off<SECTOR;off+=stride[d]) {
             uint32_t address=base[d]+sector*SECTOR+off;
@@ -99,16 +98,9 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             dirty=true; j->next[sector]=off+stride[d];
             if (!valid(d,slot,size)) continue;
             uint32_t seq=get32(slot+8);
-            if (assembly) {
+            if (validate_config) {
                 Config candidate;
                 memcpy(&candidate,slot+12,sizeof(candidate));
-                if (candidate.cells!=assembly->cells || candidate.nmc!=assembly->nmc) {
-                    if (!conflict_address || (int32_t)(seq-conflict_seq)>0) {
-                        conflict_address=address;
-                        conflict_seq=seq;
-                    }
-                    continue;
-                }
                 Config final=candidate;
                 config_apply_updates(&final);
                 if (!config_valid(&final) && !config_valid(&candidate)) continue;
@@ -125,33 +117,18 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             }
         }
     }
-    if (conflict_address && (!j->latest || (int32_t)(conflict_seq-j->sequence)>=0)) {
-        if (!nor_read(conflict_address,slot,stride[d]) || !valid(d,slot,size) ||
-            get32(slot+8)!=conflict_seq) return STORE_IO_ERROR;
-        Config candidate;
-        memcpy(&candidate,slot+12,sizeof(candidate));
-        if (candidate.nmc!=assembly->nmc || !config_change_series(&candidate,assembly->cells))
-            return STORE_CONFLICT;
-        /* 把旧装配记录作为轮转基准，新的 CONFIG 确认提交前保留旧记录。 */
-        j->latest=conflict_address;
-        j->sequence=conflict_seq;
-        j->trusted_sectors|=1u<<(conflict_address>=base[d]+SECTOR);
-        j->ready=true;
-        if (latest) memcpy(latest,&candidate,size);
-        return STORE_SERIES_CHANGE;
-    }
     j->ready=true;
     return j->latest ? STORE_VALID : dirty ? STORE_BAD : STORE_BLANK;
 }
 
 StoreResult store_open(Domain d,void *latest,unsigned size)
 {
-    return scan(d,latest,size,NULL);
+    return scan(d,latest,size,false);
 }
 
-StoreResult store_open_config(Config *latest,const Config *assembly)
+StoreResult store_open_config(Config *latest)
 {
-    return scan(CONFIG_DATA,latest,sizeof(*latest),assembly);
+    return scan(CONFIG_DATA,latest,sizeof(*latest),true);
 }
 
 bool store_available(Domain d)

@@ -19,10 +19,10 @@ static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
 static uint32_t ms, fail_read_once;
-static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
+static bool powered, fail_setup, fail_verify, queued_ota, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off, fail_drive_once;
 static bool wrote_config, write_before_setup, fail_verify_log;
-static bool advertising;
+static bool advertising=true;
 uint8_t device_address[6];
 
 bool nor_read(uint32_t at,void *data,unsigned n)
@@ -88,11 +88,15 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
     if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup) ||
         (reg==0x0f && sample_error)) return false;
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
-    if (reg==0 && n==7) {
+    if (reg==0 && (n==7 || n==9)) {
         memset(data,0,n);
         data[0]=chip[0]; data[1]=0x50;
         uint32_t bits=(uint32_t)cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet;
+        if (n==9) {
+            unsigned vtp=((uint32_t)cell_mv*wired_cells*10u+64u)/128u;
+            data[7]=vtp>>8; data[8]=vtp;
+        }
     } else if (reg==6 && n==1) data[0]=fet;
     else if (reg==0x0f && n==10) {
         const uint8_t therm[]={0x46,0x50,0x27,0x10,0x27,0x10,0x27,0x10,0x27,0x10};
@@ -146,6 +150,7 @@ bool wired_busy(void) {return false;}
 bool wired_reply_pending(void) {return false;}
 bool product_radio_reply_pending(void) {return false;}
 bool update_active(void) {return busy_ota;}
+bool update_preparing(void) {return queued_ota;}
 
 static void run_for(unsigned duration)
 {
@@ -167,7 +172,7 @@ static void seed_flash(bool restart)
     if (restart) {
         c.factory_generation=1;
         s.factory_id=1;
-        assert(store_open_config(&device.config,&c)==STORE_BLANK);
+        assert(store_open_config(&device.config)==STORE_BLANK);
         assert(store_append(CONFIG_DATA,&c,sizeof(c)));
         powered=true;
     } else {
@@ -250,7 +255,7 @@ static void protection_test(void)
     }
     assert(flash_writes>writes);
     Config saved;
-    assert(store_open_config(&saved,&device.config)==STORE_VALID);
+    assert(store_open_config(&saved)==STORE_VALID);
     assert(saved.sw[OV].delay_ms==1020 && saved.sw[SOC_LOW].alarm1==21);
 
     uint8_t open[]={1,0x42,1,'A','F','E','H',0,0};
@@ -392,6 +397,10 @@ static void sleep_test(const char *name)
         samples_for(180400);
         assert(device.valid && !power_cut && (device.control.hw_faults&CUV));
         set_current(0);
+        queued_ota=true;
+        samples_for(200);
+        assert(device.valid && !power_cut && !drive);
+        queued_ota=false;
         samples_for(200);
     }
     assert(!device.valid);
@@ -405,7 +414,7 @@ static void deployment_updates_test(void)
     memset(flash,255,sizeof(flash));
     Config c, unused;
     config_defaults(&c,16,false);
-    assert(store_open_config(&unused,&c)==STORE_BLANK && store_append(CONFIG_DATA,&c,sizeof(c)));
+    assert(store_open_config(&unused)==STORE_BLANK && store_append(CONFIG_DATA,&c,sizeof(c)));
     Soc prior={0};
     soc_manual(&prior,&c,76,0);
     soc_set_cycles(&prior,&c,3);
@@ -424,15 +433,18 @@ static void deployment_updates_test(void)
     puts("PASS lifecycle updates: SOC, cycle and log receipts persist and preserve customer edits");
 }
 
-static void series_change_test(void)
+static void defaults_test(bool refresh)
 {
     memset(flash,255,sizeof(flash));
     Config old, restored;
     config_defaults(&old,16,false);
     old.capacity_dah=275;
     old.sw[PACK_OV].alarm1=5511;
+    old.offset_ma=123;
     old.gain_ppm=998000;
-    assert(store_open_config(&restored,&old)==STORE_BLANK);
+    memcpy(old.sn,"D008",4);
+    old.update_id[UPDATE_SLEEP]=3;
+    assert(store_open_config(&restored)==STORE_BLANK);
     assert(store_append(CONFIG_DATA,&old,sizeof(old)));
     Soc prior={0};
     soc_manual(&prior,&old,63,0);
@@ -444,42 +456,95 @@ static void series_change_test(void)
     unsigned writes=flash_writes;
 
     wired_cells=16;
-    powered=true;
+    powered=!refresh;
     device_init();
-    assert(!advertising);
-    run_for(2400);
-    assert(device.config.cells==23 && !device.configured && !device.valid && device.afe_fault);
-    assert(!drive && advertising && flash_writes==writes);
+    assert(advertising);
+    if (!refresh) {
+        run_for(2400);
+        assert(device.configured && device.valid && drive==15 && device.config.cells==16);
+        assert(flash_writes==writes && !memcmp(&old,&device.config,sizeof(old)));
+        puts("PASS ordinary 23S OTA preserves the previously configured 16S defaults and customer settings");
+        return;
+    }
+
+    assert(device.config.cells==23 && !device.configured);
+    device_prepare_ota(); /* 建档等待期间 AFE 失联。 */
     unsigned reads=dvc_reads;
-    assert(device_prepare_ota());
     bool soc_saved=false;
     assert(device_checkpoint(&soc_saved)==SAVE_DONE && !soc_saved);
     run_for(6000);
-    assert(device_prepare_ota() && dvc_reads==reads);
+    device_prepare_ota();
+    assert(dvc_reads==reads);
     busy_ota=true;
     device_release_ota();
     run_for(6000);
     assert(dvc_reads==reads && !drive && flash_writes==writes);
     busy_ota=false;
-    assert(store_open_config(&restored,&old)==STORE_VALID && !memcmp(&old,&restored,sizeof(old)));
+    assert(store_open_config(&restored)==STORE_VALID && !memcmp(&old,&restored,sizeof(old)));
 
-    wired_cells=23;
     fail_verify=true; /* 提交后读回丢失，重扫已提交的 23 串记录。 */
     run_for(12500);
-    assert(device.configured && device.valid && drive==15 && advertising);
-    assert(device.config.cells==23 && device.sample.sum_mv==23u*3200u);
-    assert(device.config.capacity_dah==275 && device.config.gain_ppm==998000);
-    assert(device.config.sw[PACK_OV].alarm1==7922 && device.config.sw[PACK_OV].trip==8395);
-    assert(device.soc.state.percent==63 && soc_cycles(&device.soc,&device.config)==7);
+    assert(device.configured && !drive && advertising);
+    assert(store_open_config(&restored)==STORE_VALID && restored.update_id[UPDATE_DEFAULTS]==17);
+    assert(restored.cells==23 && restored.capacity_dah==240 && restored.sw[PACK_OV].alarm1==8050);
+    assert(restored.offset_ma==123 && restored.gain_ppm==998000 && !memcmp(restored.sn,"D008",4));
+    assert(restored.update_id[UPDATE_SLEEP]==3);
+    powered=true;
+    run_for(9000);
+    assert(device.sample_readable && !device.valid && !drive && (device_mos_status()&0x20));
+    assert(device.sample.cells_valid==0xffff && device.sample.sum_mv==51200);
+    assert(control_third(&device.control)&(1u<<PACK_UV));
+    assert(!(control_third(&device.control)&(1u<<UV)));
+    uint8_t request[]={1,3,0xd0,0,0,38,0,0}, response[256];
+    RtuSession session={0};
+    assert(exchange(&session,request,sizeof(request),response)==81);
+    assert((response[3]*256u+response[4])==3200);
+    assert((response[3+37*2]*256u+response[4+37*2])==5120);
+
+    device_prepare_ota();
+    assert(device_checkpoint(&soc_saved)==SAVE_MORE && !drive);
+    device_release_ota();
+    wired_cells=23;
+    run_for(2000);
+    assert(device.valid && drive==15 && device.sample.sum_mv==23u*3200u);
+    assert(device.soc.state.percent==63 && device.soc.discharged_uas==saved.discharged_uas);
+    assert(soc_cycles(&device.soc,&device.config)==8); /* 容量变化后按原合同重新折算等效循环。 */
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
-    puts("PASS series change: wrong wiring stays off and permits OTA, rewired pack migrates CONFIG");
+    puts("PASS default refresh: one-time 23S CONFIG, real 16S data and pack UV, OTA and full 23S recovery");
+}
+
+static void ota_priority_test(void)
+{
+    Config next=device.config;
+    next.hw_sc_us+=8;
+    defer_programs=1;
+    assert(device_set_config(&next)==WRITE_DEFERRED && !drive);
+    assert(device_request_shutdown(ms));
+    queued_ota=true;
+    connected=true;
+    run_for(600);
+    assert(advertising && !terminate && !power_cut && !drive);
+    device_prepare_ota();
+    busy_ota=true;
+    queued_ota=false;
+    device_release_ota();
+    run_for(600);
+    assert(advertising && !terminate && !power_cut && !drive);
+    busy_ota=false;
+    run_for(100);
+    assert(terminate && !drive);
+    connected=false;
+    run_for(600);
+    assert(power_cut);
+    puts("PASS OTA priority over queued shutdown and deferred hardware configuration");
 }
 
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
-    if (argc>1 && !strcmp(argv[1],"series-change")) {series_change_test();return 0;}
+    if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true);return 0;}
+    if (argc>1 && !strcmp(argv[1],"defaults-preserve")) {defaults_test(false);return 0;}
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
@@ -511,6 +576,7 @@ int main(int argc,char **argv)
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
     assert(history_count()>=2 && history_at(history_count()-2,&event) && event==0x0100);
+    if (argc>1 && !strcmp(argv[1],"ota-priority")) {ota_priority_test();return 0;}
 
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
@@ -572,7 +638,8 @@ int main(int argc,char **argv)
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);
     fail_off=true;
-    assert(device_prepare_ota() && !drive && device.afe_fault);
+    device_prepare_ota();
+    assert(!drive && device.afe_fault);
     unsigned quiet_reads=dvc_reads;
     run_for(5200);
     assert(dvc_reads==quiet_reads);
@@ -585,7 +652,8 @@ int main(int argc,char **argv)
     unsigned writes=flash_writes;
     run_for(3000);
     assert(flash_writes==writes && store_events()==1 && pending>=2);
-    assert(device_prepare_ota() && !drive);
+    device_prepare_ota();
+    assert(!drive);
     bool soc_saved=false;
     fail_verify_log=true;
     assert(device_checkpoint(&soc_saved)==SAVE_MORE);

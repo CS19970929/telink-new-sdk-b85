@@ -3,12 +3,11 @@
 #include <assert.h>
 #include <stdio.h>
 
-static bool shutting_down, pending_result, checkpoint_error;
+static bool pending_result, checkpoint_error;
 static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
 Device device;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
-bool device_powering_down(void) {return shutting_down;}
-bool device_prepare_ota(void) {++prepared;return !shutting_down;}
+void device_prepare_ota(void) {++prepared;}
 bool device_busy(void) {return false;}
 void device_release_ota(void) {}
 void wired_pause_frame(void) {}
@@ -123,13 +122,13 @@ int main(void)
     pending_result=false;
     product_radio_poll(900);
     assert(!ota_offline_retry && flash_locked && ota_calls==2);
-    shutting_down=true;
+    ota_program_offset=0x40000;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
     product_radio_poll(901);
     assert(!update_active() && ota_calls==2);
 
-    shutting_down=false;
+    ota_program_offset=0x20000;
     checkpoint_error=true;
     ota_receive(&packet.att);
     product_radio_poll(1000);

@@ -24,11 +24,15 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
 {
     if (reg==failed_block) return false;
     memset(data,0,length);
-    if (reg==0 && length==7) {
+    if (reg==0 && (length==7 || length==9)) {
         data[0]=alarm;
         data[1]=status;
         uint32_t bits=(uint32_t)test_cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet_status;
+        if (length==9) {
+            unsigned vtp=wired_cells*250u; /* 3200 mV/cell, VTP LSB 12.8 mV */
+            data[7]=vtp>>8; data[8]=vtp;
+        }
     } else if (reg==0x01 && length==1) {
         ++status_reads;
         data[0]=status;
@@ -247,9 +251,9 @@ int main(void)
     assert(afe_sample(&config,0,&s)==AFE_WAIT);
     status=0x10; /* CC2F，电流取得新样本。 */
     wired_cells=23;
-    assert(afe_sample(&config,100,&s)==AFE_UNSAFE && measure_mode==0x2a);
+    assert(afe_sample(&config,100,&s)==AFE_PARTIAL && s.sum_mv==73600 && s.cells_valid==0x7fffff);
     wired_cells=16;
-    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x28);
+    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x2a);
     status=0x40;
     assert(afe_sample(&config,400,&s)==AFE_OK && !s.current_fresh);
     assert(s.min_mv==3200 && s.max_mv==3200 && s.ma==0 && s.alarms==1);

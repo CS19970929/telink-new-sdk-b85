@@ -12,13 +12,14 @@ CASES = {
     "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"],
     "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
     "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
-    "lifecycle_series": LIFECYCLE_UNITS,
+    "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],
     "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
 }
 LIFECYCLE_SCENARIOS = (
     (), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
     ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
+    ("ota-priority",),
 )
 
 def main():
@@ -29,8 +30,7 @@ def main():
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="d008-host-") as out:
         for name, units in CASES.items():
-            case = {"lishen_extended": "lishen", "lifecycle_updates": "lifecycle",
-                    "lifecycle_series": "lifecycle"}.get(name, name)
+            case = "lifecycle" if name.startswith("lifecycle") else {"lishen_extended": "lishen"}.get(name, name)
             exe = Path(out) / (name + (".exe" if os.name == "nt" else ""))
             sdk_mock = ["-I", str(ROOT / "tests" / "dvc_sdk")] if name == "dvc_bus" else []
             if case == "lifecycle":
@@ -44,11 +44,13 @@ def main():
             if name == "lifecycle_updates":
                 policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
                           "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42", "-DD008_LOG_CLEAR_ID=13"]
+            if name == "lifecycle_refresh":
+                policy = ["-DD008_DEFAULTS_ID=17", "-DD008_CAPACITY_DAH=240"]
             if name == "radio":
                 sdk_mock=["-Wno-missing-field-initializers"]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,
                             "-DD008_LISHEN_EXTENDED=" + str(int(name == "lishen_extended")),
-                            "-DD008_CELLS=" + ("23" if name == "lifecycle_series" else "16"),
+                            "-DD008_CELLS=" + ("23" if name in ("lifecycle_preserve", "lifecycle_refresh") else "16"),
                             "-DD008_NMC=0", "-I", str(ROOT),
                             str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
@@ -56,8 +58,10 @@ def main():
             scenarios = LIFECYCLE_SCENARIOS if name == "lifecycle" else ((),)
             if name == "lifecycle_updates":
                 scenarios = (("updates",),)
-            if name == "lifecycle_series":
-                scenarios = (("series-change",),)
+            if name == "lifecycle_preserve":
+                scenarios = (("defaults-preserve",),)
+            if name == "lifecycle_refresh":
+                scenarios = (("defaults-refresh",),)
             for args in scenarios:
                 subprocess.run([str(exe), *args], cwd=out, env=env, check=True)
 

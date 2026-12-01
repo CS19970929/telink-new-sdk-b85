@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--cells", type=int)
     parser.add_argument("--chemistry", choices=("lfp","nmc"))
     parser.add_argument("--capacity-dah", type=int, default=200, help="首次建档的默认容量（0.1 Ah）")
+    parser.add_argument("--defaults-id", type=int, default=0, help="非零时请求按镜像刷新默认参数")
     parser.add_argument("--sif", choices=("lishen","lishen-extended","a133"), default="lishen")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--image", type=Path, help="按指定路径导出 BIN，已有文件时拒绝覆盖")
@@ -49,6 +50,8 @@ def main():
         parser.error("装配超出芯片电压或串数范围")
     if not 1 <= args.capacity_dah <= 10000:
         parser.error("额定容量超限（0.1～1000.0 Ah）")
+    if not 0 <= args.defaults_id <= 0xffffffff:
+        parser.error("默认参数刷新编号须在 0～4294967295 内")
     out = Path(tempfile.mkdtemp(prefix="d008-clean-"))
     tool_dir = Path(os.environ.get("TC32_BIN", "C:/TelinkIoTStudio/opt/tc32/bin"))
     compiler = shutil.which("tc32-elf-gcc", path=str(tool_dir)) or shutil.which("tc32-elf-gcc")
@@ -86,6 +89,7 @@ def main():
              "-include", str(APP / "board.h")]
     flags.extend(["-DD008_CELLS=" + str(cells), "-DD008_NMC=" + str(int(chemistry == "nmc")),
                   "-DD008_CAPACITY_DAH=" + str(args.capacity_dah),
+                  f"-DD008_DEFAULTS_ID={args.defaults_id}u",
                   "-DD008_LISHEN=" + str(int(args.sif != "a133")),
                   "-DD008_LISHEN_EXTENDED=" + str(int(args.sif == "lishen-extended")),
                   "-DAPP_FLASH_PROTECTION_ENABLE=1"])
@@ -134,7 +138,8 @@ def main():
                 or len(data) > 0x1f000 or zlib.crc32(data) != 0xffffffff):
             raise SystemExit("原厂处理后的启动标志、长度或 CRC 不合格")
         if args.image_dir:
-            destination = args.image_dir / f"d008-{cells}s-{chemistry}-{args.sif}.bin"
+            refresh_suffix = f"-defaults-{args.defaults_id}" if args.defaults_id else ""
+            destination = args.image_dir / f"d008-{cells}s-{chemistry}-{args.sif}{refresh_suffix}.bin"
             destination.parent.mkdir(parents=True, exist_ok=True)
             # 同目录替换，避免失败的构建留下半写入的正式 BIN。
             with tempfile.TemporaryDirectory(prefix=".d008-", dir=destination.parent) as staging:

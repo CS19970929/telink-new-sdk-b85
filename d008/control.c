@@ -28,6 +28,50 @@ uint16_t control_third(const Control *p)
     return flags;
 }
 
+static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW],
+                         unsigned measured,unsigned recoverable,uint32_t ms)
+{
+    /* Control 在目标上可能未按半字对齐，先更新栈上的保护位再按成员写回。 */
+    uint16_t flags[3]={p->alarm[0],p->alarm[1],p->latched};
+    for (unsigned i=0;i<SOC_LOW;++i) {
+        const unsigned bit=BIT_OF(i);
+        if (!(measured&bit)) continue;
+        const Limit *limits=&c->sw[i];
+        bool low=limit_low(i);
+        const uint16_t threshold[]={limits->alarm1,limits->alarm2,limits->trip};
+        for (unsigned level=0;level<3;++level) {
+            bool trip=low?value[i]<=threshold[level]:value[i]>=threshold[level];
+            if (trip) {
+                if (!(p->pending[level]&bit)) {
+                    p->pending[level]|=bit;
+                    p->since[i][level]=ms;
+                }
+                if (ms-p->since[i][level]>=limits->delay_ms) flags[level]|=bit;
+            } else {
+                p->pending[level]&=~bit;
+                bool recover=low?value[i]>=limits->release:value[i]<=limits->release;
+                if (level<2 || (recover && (recoverable&bit))) flags[level]&=~bit;
+            }
+        }
+    }
+    p->alarm[0]=flags[0];
+    p->alarm[1]=flags[1];
+    p->latched=flags[2];
+}
+
+void control_partial_voltage(Control *p,const Config *c,const Sample *s,uint32_t ms)
+{
+    const unsigned pack=BIT_OF(PACK_OV)|BIT_OF(PACK_UV);
+    unsigned measured=(s->sum_mv?pack:0) | (s->cells_valid?BIT_OF(OV)|BIT_OF(UV):0);
+    for (unsigned level=0;level<3;++level) p->pending[level]&=measured;
+    p->alarm[0]&=measured;
+    p->alarm[1]&=measured;
+    const int32_t values[SOC_LOW]={s->max_mv,s->min_mv,s->sum_mv/10u,s->sum_mv/10u};
+    /* 已测到的越界电芯可触发保护。恢复单体保护须重新取得完整采样。 */
+    p->hw_faults|=s->alarms & HW_ALARMS;
+    check_limits(p,c,values,measured,pack,ms);
+}
+
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
                        uint8_t allowed, bool current_qualified, bool load_removed)
 {
@@ -48,33 +92,10 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     } else p->load_seen = false;
     bool released = p->load_seen && ms-p->load_since >= LOAD_RELEASE_MS;
     bool current_fresh = current_qualified && s->current_fresh;
-    /* Control 在目标上可能未按半字对齐，先更新栈上的保护位再按成员写回。 */
-    uint16_t flags[3] = {p->alarm[0], p->alarm[1], p->latched};
-    for (unsigned i = 0; i < SOC_LOW; ++i) {
-        const Limit *limits = &c->sw[i];
-        bool low=limit_low(i);
-        const uint16_t threshold[]={limits->alarm1,limits->alarm2,limits->trip};
-        const unsigned bit=BIT_OF(i);
-        for (unsigned level=0;level<3;++level) {
-            bool trip=low?value[i]<=threshold[level]:value[i]>=threshold[level];
-            if (trip) {
-                if (!(p->pending[level]&bit)) {
-                    p->pending[level]|=bit;
-                    p->since[i][level]=ms;
-                }
-                if (ms-p->since[i][level]>=limits->delay_ms) flags[level]|=bit;
-            } else {
-                p->pending[level]&=~bit;
-                bool recover=low?value[i]>=limits->release:value[i]<=limits->release;
-                if (i==CHARGE_OC) recover &= current_fresh && reverse_discharge;
-                if (i==DISCHARGE_OC) recover &= current_fresh && (released || reverse_charge);
-                if (level<2 || recover) flags[level]&=~bit;
-            }
-        }
-    }
-    p->alarm[0] = flags[0];
-    p->alarm[1] = flags[1];
-    p->latched = flags[2];
+    unsigned recoverable=~(BIT_OF(CHARGE_OC)|BIT_OF(DISCHARGE_OC));
+    if (current_fresh && reverse_discharge) recoverable|=BIT_OF(CHARGE_OC);
+    if (current_fresh && (released || reverse_charge)) recoverable|=BIT_OF(DISCHARGE_OC);
+    check_limits(p,c,value,BIT_OF(SOC_LOW)-1,recoverable,ms);
     const uint8_t voltage_flags[]={COV,CUV};
     const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
     const uint16_t recover_ms[]={c->hw_ov_release_ms,c->hw_uv_release_ms};

@@ -104,16 +104,21 @@ static unsigned report(unsigned index)
 {
     const Sample *s=&device.sample;
     const Config *c=&device.config;
-    bool ok=device.valid;
+    bool ok=device.valid || device.sample_readable;
+    bool extremes=device.valid || (device.sample_readable && s->cells_valid);
     unsigned hot=s->temp_x10[NTC_BAT1], cold=s->temp_x10[NTC_BAT2];
     if (cold>hot) {unsigned t=hot; hot=cold; cold=t;}
-    if (index<32) return index>=c->cells || index>=24 ? NO_CELL : (ok?s->mv[index]:0);
+    if (index<32) {
+        if (index>=24 || (index>=c->cells &&
+                         (!device.sample_readable || !(s->cells_valid&(1ul<<index))))) return NO_CELL;
+        return ok?s->mv[index]:0;
+    }
     switch (index) {
-    case 32: return ok?s->max_mv:0;
-    case 33: return ok?s->min_mv:0;
-    case 34: return ok?s->max_index+1:0;
-    case 35: return ok?s->min_index+1:0;
-    case 36: return ok?s->max_mv-s->min_mv:0;
+    case 32: return extremes?s->max_mv:0;
+    case 33: return extremes?s->min_mv:0;
+    case 34: return extremes?s->max_index+1:0;
+    case 35: return extremes?s->min_index+1:0;
+    case 36: return extremes?s->max_mv-s->min_mv:0;
     case 37: return ok?s->sum_mv/10:0;
     case 39: case 40: return ok?s->temp_x10[index-39]:0;
     case 46: case 48: return ok?hot:0;
@@ -134,8 +139,8 @@ static unsigned report(unsigned index)
             if (active&(1u<<i)) result|=1u<<bits[i];
         return result;
     }
-    case 61: return ok?(uint16_t)device.outputs.balance:0;
-    case 62: return ok?device.outputs.balance>>16:0;
+    case 61: return device.valid?(uint16_t)device.outputs.balance:0;
+    case 62: return device.valid?device.outputs.balance>>16:0;
     default: return 0;
     }
 }

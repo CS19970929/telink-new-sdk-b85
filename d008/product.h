@@ -14,7 +14,7 @@ typedef struct {
 } Limit;
 enum {
     UPDATE_CAPACITY, UPDATE_SW_OV, UPDATE_HW_SC, UPDATE_SW, UPDATE_HW, UPDATE_BALANCE,
-    UPDATE_ENDPOINTS, UPDATE_CALIBRATION, UPDATE_PRODUCT, UPDATE_SLEEP, UPDATE_EXTRA_2,
+    UPDATE_ENDPOINTS, UPDATE_CALIBRATION, UPDATE_PRODUCT, UPDATE_SLEEP, UPDATE_DEFAULTS,
     CONFIG_UPDATE_COUNT
 };
 typedef struct {
@@ -35,7 +35,7 @@ typedef struct {
 enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };
 typedef struct {
     uint16_t mv[24], min_mv, max_mv, temp_x10[NTC_COUNT];
-    uint32_t sum_mv;
+    uint32_t sum_mv, cells_valid;
     int32_t raw_ma, calibrated_ma, ma;
     uint8_t alarms, fet, min_index, max_index;
     bool current_fresh;
@@ -43,6 +43,6 @@ typedef struct {
 
 bool limit_low(unsigned index);
 void config_defaults(Config *c, unsigned cells, bool nmc);
-bool config_change_series(Config *c, unsigned cells);
+bool config_apply_defaults(Config *c, const Config *defaults, uint32_t id);
 bool config_apply_updates(Config *c);
 bool config_valid(const Config *c);

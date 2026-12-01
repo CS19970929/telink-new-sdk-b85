@@ -95,25 +95,13 @@ bool config_valid(const Config *c)
         c->balance_start_mv > c->balance_stop_mv && c->balance_start_mv <= 1000;
 }
 
-bool config_change_series(Config *c, unsigned cells)
+bool config_apply_defaults(Config *c, const Config *defaults, uint32_t id)
 {
-    if (!config_valid(c) || !in_range(cells,4,c->nmc?23:24)) return false;
-    unsigned previous=c->cells;
-    for (unsigned i=PACK_OV;i<=PACK_UV;++i) {
-        Limit limit=c->sw[i];
-        /* 保持每串对应的总压门限，四舍五入到总压协议的 10 mV。 */
-        unsigned round=previous/2;
-        uint32_t alarm1=((uint32_t)limit.alarm1*cells+round)/previous;
-        uint32_t alarm2=((uint32_t)limit.alarm2*cells+round)/previous;
-        uint32_t trip=((uint32_t)limit.trip*cells+round)/previous;
-        uint32_t release=((uint32_t)limit.release*cells+round)/previous;
-        if (release==trip) release=i==PACK_OV?trip-1:trip+1;
-        if (alarm1>UINT16_MAX || alarm2>UINT16_MAX || trip>UINT16_MAX || release>UINT16_MAX)
-            return false;
-        c->sw[i]=(Limit){alarm1,alarm2,trip,release,limit.delay_ms};
-    }
-    c->cells=cells;
-    return config_valid(c);
+    if (id<=c->update_id[UPDATE_DEFAULTS]) return false;
+    /* 从串数到低压休眠采用镜像默认值。生产校准、SN 和事务回执随原记录保留。 */
+    memcpy(c,defaults,offsetof(Config,offset_ma));
+    c->update_id[UPDATE_DEFAULTS]=id;
+    return true;
 }
 
 static const struct {
@@ -139,7 +127,7 @@ bool config_apply_updates(Config *c)
     for (unsigned i=0;i+1<sizeof(updates)/sizeof(*updates);++i) {
         unsigned target=updates[i].target, start=updates[i].offset, size=updates[i].size;
         uint32_t id=updates[i].id;
-        if (target>=CONFIG_UPDATE_COUNT || start<offsetof(Config,capacity_dah) ||
+        if (target>=UPDATE_DEFAULTS || start<offsetof(Config,capacity_dah) ||
             start>=offsetof(Config,update_id) || size>offsetof(Config,update_id)-start) continue;
         if (id<=previous[target] || id<c->update_id[target]) continue;
         memcpy((uint8_t *)c+start,updates[i].value,size);

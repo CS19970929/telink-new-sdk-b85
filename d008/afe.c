@@ -5,7 +5,7 @@
 enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x80,
        WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7,
        PUMP_REG=0x6d, PUMP_CONFIG=0x28, PUMP_MASK=0x3f, MEASURE_MASKED_CELLS=0x02,
-       CELL_MIN_MV=500, CELL_MAX_MV=4800,
+       CELL_MIN_MV=500, CELL_MAX_MV=4800, PACK_MIN_MV=8000, PACK_MAX_MV=120000,
        FET_FEEDBACK_MASK=0x0f, ALARM_SCD=0x01,
        SCD_REG=0x62, SCD_DELAY_REG=0x63, SCD_ENABLE=0x40,
        SCD_THRESHOLD_MASK=0x3f, SCD_WRITABLE=SCD_ENABLE|SCD_THRESHOLD_MASK };
@@ -13,7 +13,7 @@ enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x8
 static const Config *setup;
 static DvcStartup startup;
 static uint8_t setup_index, seen, progress, drive_cache;
-static bool outputs_known, activity_started, topology_checked;
+static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 static bool zero_checked;
@@ -138,7 +138,6 @@ void afe_begin(const Config *config,bool recalibrate)
     setup = config; setup_index = 0; seen = progress = 0;
     startup = (DvcStartup){0};
     activity_started = outputs_known = false;
-    topology_checked=false;
     zero_stage=ZERO_IDLE;
     if (recalibrate) zero_checked=false;
 }
@@ -173,7 +172,7 @@ AfeResult afe_setup_step(uint32_t ms)
         {0x74,0x09,0xff}, /* GP1 高阻，GP2/3 为 NTC。 */
         {0x75,0x7f,0xff}, {0x55,0x88,0x8d},
         {0x6a,absent >> 16,0xff}, {0x6b,absent >> 8,0xff}, {0x6c,absent,0xff},
-        /* 首轮测量也核验已屏蔽通道，防止少串固件忽略实际已接电芯。 */
+        /* CMM 只开启已屏蔽串位的测量，CM 仍控制这些串位的硬件保护。 */
         {PUMP_REG,PUMP_CONFIG|(c->cells<24?MEASURE_MASKED_CELLS:0),PUMP_MASK}, {0x6e,0xc1,0xf3},
         {0x70,v[0],0xff}, {0x71,v[1],0xff}, {0x72,v[2],0xff}, {0x73,v[3],0xff},
         {0x59,i[0],0xff}, {0x5a,i[1],0xff}, {0x5b,i[2],0xff}, {0x5c,i[3],0xff},
@@ -218,7 +217,7 @@ bool afe_setup_safe(void)
 
 AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
 {
-    uint8_t header[7], therm[10], cells[16];
+    uint8_t header[9], therm[10], cells[16]; /* ALARM 至 VTP，包含 CC2 与 MOS 回读。 */
     Sample next = {0};
     uint8_t watchdog;
     /* IWT 复位后回到关闭档。此时不得沿用驱动或保护已配置的缓存。 */
@@ -245,29 +244,29 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     next.ma=next.calibrated_ma;
     if (next.ma > -CURRENT_DEADBAND_MA && next.ma < CURRENT_DEADBAND_MA) next.ma=0;
     next.min_mv = UINT16_MAX;
-    unsigned measured_cells=topology_checked?c->cells:24;
-    for (unsigned start = 0; start < measured_cells; start += 8) {
-        unsigned count = measured_cells - start;
-        if (count > 8) count = 8;
-        if (!dvc_read(0x1d+start*2,cells,count*2)) return AFE_ERROR;
-        for (unsigned j = 0; j < count; ++j) {
+    bool complete=true;
+    for (unsigned start=0;start<24;start+=8) {
+        if (!dvc_read(0x1d+start*2,cells,sizeof(cells))) return AFE_ERROR;
+        for (unsigned j=0;j<8;++j) {
             unsigned i = start+j;
             uint16_t mv = (be16(&cells[2*j])+5u)/10u;
-            if (i>=c->cells) {
-                if (mv>=CELL_MIN_MV) return AFE_UNSAFE;
-                continue;
-            }
-            next.mv[i] = mv; next.sum_mv += mv;
+            bool plausible=mv>=CELL_MIN_MV && mv<=CELL_MAX_MV;
+            complete&=i<c->cells?plausible:mv<CELL_MIN_MV;
+            next.mv[i]=mv;
+            if (!plausible) continue;
+            next.cells_valid|=1ul<<i;
+            next.sum_mv+=mv;
             if (mv < next.min_mv) {next.min_mv = mv; next.min_index = i;}
             if (mv > next.max_mv) {next.max_mv = mv; next.max_index = i;}
         }
     }
+    if (!complete) {
+        /* 电芯集合不完整时，总压采用独立采集的 VTP，LSB 为 12.8 mV。 */
+        uint32_t pack_mv=((uint32_t)be16(header+7)*128u+5u)/10u;
+        next.sum_mv=pack_mv>=PACK_MIN_MV && pack_mv<=PACK_MAX_MV?pack_mv:0;
+    }
     *out = next;
-    if (next.min_mv<CELL_MIN_MV || next.max_mv>CELL_MAX_MV) return AFE_UNSAFE;
-    if (!topology_checked && c->cells<24 && !dvc_set(PUMP_REG,PUMP_CONFIG,PUMP_MASK))
-        return AFE_ERROR;
-    topology_checked=true;
-    return AFE_OK;
+    return complete?AFE_OK:AFE_PARTIAL;
 }
 
 bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms)

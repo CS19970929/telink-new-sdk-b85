@@ -1,7 +1,7 @@
 #pragma once
 #include "product.h"
 
-typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE } AfeResult;
+typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_PARTIAL } AfeResult;
 typedef struct {
     uint8_t current[11], voltage[4];
 } AfeProfile;
