@@ -55,14 +55,14 @@ _attribute_ram_code_ int main(void)
     bls_pm_registerFuncBeforeSuspend(before_suspend);
     bls_app_registerEventCallback(BLT_EV_FLAG_SUSPEND_EXIT,sleep_exit);
     device_init(); wired_init();
-    uint32_t phase=clock_time(), last=phase, last_sample=phase, ms=0, fraction=0;
+    uint32_t phase=clock_time(), last_sample=phase;
+    BmsTime time={.last_tick=phase};
     wd_set_interval_ms(2000,TICKS_PER_MS); wd_clear(); wd_start();
     irq_enable(); wake_due=true;
     for (;;) {
         wd_clear(); blt_sdk_main_loop();
-        uint32_t now=clock_time(), elapsed=now-last;
-        last=now; ms+=elapsed/TICKS_PER_MS; fraction+=elapsed%TICKS_PER_MS;
-        if (fraction>=TICKS_PER_MS) {fraction-=TICKS_PER_MS; ++ms;}
+        uint32_t now=clock_time();
+        uint32_t ms=bms_time(&time,now);
         uint32_t due=sample_periods(now,&phase);
         if (due) {
             missed_samples+=due-1;

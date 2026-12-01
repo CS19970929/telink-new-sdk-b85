@@ -2,8 +2,26 @@
 #include <stdio.h>
 #include "../meter.h"
 
+static void wrap_and_discharge(void)
+{
+    BmsTime time={.last_tick=UINT32_MAX-7999};
+    assert(bms_time(&time,7999)==0);
+    assert(bms_time(&time,8000)==1);
+    uint32_t phase=UINT32_MAX-100;
+    assert(phase_periods(phase+SECOND_TICKS*3+500,&phase,SECOND_TICKS)==3);
+    assert(phase_periods(phase+SECOND_TICKS-1,&phase,SECOND_TICKS)==0);
+    Meter meter={0};
+    uint32_t missing;
+    meter_sample(&meter,0,1000,true,&missing);
+    assert(meter_sample(&meter,SAMPLE_TICKS,-1000,true,&missing)==0);
+    assert(meter.discharged_uas==50000);
+    assert(meter_sample(&meter,2*SAMPLE_TICKS,0,false,&missing)==0);
+    assert(meter.discharged_uas==0 && missing==SAMPLE_TICKS);
+}
+
 int main(void)
 {
+    wrap_and_discharge();
     Meter meter = {0};
     uint32_t phase = UINT32_MAX - 1000u, now = phase, missing = 0;
     int64_t total = 0;

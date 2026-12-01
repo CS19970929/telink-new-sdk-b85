@@ -31,6 +31,11 @@ uint64_t __udivdi3(uint64_t dividend, uint64_t divisor)
     return quotient;
 }
 
+uint64_t __umoddi3(uint64_t dividend, uint64_t divisor)
+{
+    return divisor ? dividend - __udivdi3(dividend, divisor) * divisor : dividend;
+}
+
 int64_t __divdi3(int64_t dividend, int64_t divisor)
 {
     uint64_t left = (uint64_t)dividend, right = (uint64_t)divisor;
