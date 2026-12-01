@@ -721,7 +721,6 @@ public sealed partial class MainActivity
 
     private async Task StartOtaAsync(bool skipConfirmation, bool requireExistingConnection)
     {
-        if(_mobileCalibrationSession is not null){UpgradeStatus("请先完成或取消电流校准。",true);return;}
         if (!EnsureServiceAccess("固件升级")) return;
         string mac = (_selectedMac ?? string.Empty).ToUpperInvariant();
         string firmware = _firmwarePath;
@@ -737,6 +736,7 @@ public sealed partial class MainActivity
         try { image = FirmwareImage.LoadForBluetoothUpgrade(firmware); }
         catch (Exception ex) { SetStatus("OTA 预检拒绝：" + ex.Message, true); return; }
         if(image.IsSerialPackage) {
+            if(_mobileCalibrationSession is not null){UpgradeStatus("请先完成或取消电流校准。",true);return;}
             if(skipConfirmation){UpgradeStatus("YMODEM包已导入，请在手机核对设备后手动确认升级。",true);return;}
             await RunSerialUpgradeAsync(image,mac,expectedSerial);return;
         }
@@ -744,6 +744,7 @@ public sealed partial class MainActivity
         if (string.IsNullOrWhiteSpace(mac)) { SetStatus("OTA 必须明确指定 MAC", true); return; }
         if (!skipConfirmation && !await ConfirmAsync("开始 OTA", $"目标 {mac}\n固件 {image.FileName}\n大小 {image.ImageSize} bytes\n升级期间请保持电池供电。是否继续？")) return;
         if (skipConfirmation) AppendLog($"AUTO_OTA_CONFIRMED_BY_VSCODE mac={mac} file={image.FileName}");
+        _mobileCalibrationStep?.Cancel();
         SetBusy(true);
         SetStatus("等待当前刷新结束后开始 OTA…");
         await _operationGate.WaitAsync();
@@ -753,8 +754,10 @@ public sealed partial class MainActivity
         try
         {
             CheckUpgradeEndpoint(mac,requireExistingConnection);
-            DeviceIdentity? before = null;
-            if (_client is not null) before = await _client.ReadIdentityAsync(mac, "", _operationCts.Token);
+            DeviceIdentity? before = string.Equals(mac, _connectedMac, StringComparison.OrdinalIgnoreCase)
+                ? _lastIdentity : null;
+            // OTA 直接使用已确认的 BLE 端点，旧校准会话在释放业务连接时失效。
+            await EndMobileCalibrationCoreAsync(connectionChanged: true);
             await DisposeConnectionCoreAsync();
             string sha = Convert.ToHexString(SHA256.HashData(image.Bytes));
             AppendLog($"PREFLIGHT file={image.FileName} bytes={image.ImageSize} marker={image.HasD008TlnkStartupMarker} crcTrailer={image.HasValidTelinkCrcTrailer} sha256={sha}");
