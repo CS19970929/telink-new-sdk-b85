@@ -2,7 +2,7 @@
 #include "parameters.h"
 
 typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_RESET, AFE_SERIES_MISMATCH } AfeResult;
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t current_tick;
     int32_t raw_ma, zeroed_ma;
     uint16_t cells[D008_MAX_CELLS], temp_x10[NTC_COUNT], min_mv, max_mv;

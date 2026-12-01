@@ -27,7 +27,7 @@ static BmsParameters pending_parameters;
 static bool cancel_apply;
 static uint32_t apply_since;
 
-static struct {
+static struct __attribute__((aligned(4))) {
     SocRecord soc;
     LogImage log;
     bool soc_done, log_done, failed;
@@ -236,7 +236,7 @@ static void App_MOS_Relay_Ctrl(uint32_t ms,uint8_t reverse)
 {
     bool allow=MosEnable && SystemStatus.afe_ready && SystemStatus.sample_ok &&
         !SystemStatus.shutting_down && !ota_running() && applying!=APPLY_DVC && applying!=APPLY_VERIFIED;
-    uint8_t drive=Protection_Drive(&FaultState,allow,reverse);
+    uint8_t drive=Protection_Drive(&FaultState,allow,reverse,SystemStatus.drive);
     const CellInfoReport *r=&g_stCellInfoReport;
     uint32_t balance=BalanceEnable && Balance_Allowed(&FaultState,r,drive) ? SystemStatus.balance : 0;
     if (output(drive,balance,ms) && balance && !(r->fet&CHARGE))
@@ -567,33 +567,33 @@ void App_CancelWrite(void)
     cancel_apply=true;
 }
 
+static bool manual_off(uint32_t ms)
+{
+    if (retry_pending) return false;
+    if (turn_off(ms)) return true;
+    afe_error(ms,false);
+    return false;
+}
+
 bool App_Feature(unsigned feature,bool enabled,uint32_t ms)
 {
     if (enabled && !writes_allowed()) return false;
     if (feature==1) {
         BalanceEnable=enabled;
-        return enabled || !SystemStatus.balance || output(SystemStatus.drive,0,ms);
+        if (enabled) return true;
+        if (!SystemStatus.afe_ready) return manual_off(ms);
+        return !SystemStatus.balance || output(SystemStatus.drive,0,ms);
     }
     if (feature==3) {
         MosEnable=enabled;
-        if (enabled || !SystemStatus.afe_ready || turn_off(ms)) return true;
-        afe_error(ms,false);
-        return false;
+        return enabled || manual_off(ms);
     }
     if (feature==8) {
         if (AfeEnable==enabled) return true;
         AfeEnable=enabled;
-        if (!enabled) {
-            if (!SystemStatus.afe_ready || turn_off(ms)) {
-                SystemStatus.afe_ready=SystemStatus.sample_ok=false;
-                setup_running=false;
-                return true;
-            }
-            afe_error(ms,false);
-            return false;
-        }
         setup_running=false;
-        return true;
+        SystemStatus.afe_ready=SystemStatus.sample_ok=false;
+        return enabled || manual_off(ms);
     }
     if (feature==10) {
         SleepEnable=enabled;

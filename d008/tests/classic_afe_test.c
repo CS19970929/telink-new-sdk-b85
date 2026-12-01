@@ -81,11 +81,34 @@ static AfeResult setup(const BmsParameters *p,bool recalibrate)
     return AFE_WAIT;
 }
 
+static void protection_groups(const BmsParameters *original)
+{
+    for (unsigned i=0;i<LIMIT_COUNT;++i) {
+        BmsParameters p=*original;
+        bool low=limit_low(i);
+        p.PRT_E2ROMParas[i]=low ? (ProtectLimit){80,70,60,75,10} : (ProtectLimit){60,70,80,75,10};
+        Protection s={0};
+        CellInfoReport r={0};
+        unsigned value=low ? 50 : 90;
+        r.u16VCellMax=r.u16VCellMin=r.u16VCellTotle=value;
+        r.u16TempMax=r.u16TempMin=r.u16VCellDelta=r.u16Temperature[9]=value;
+        if (i==CHARGE_OC) r.raw_ma=r.calibrated_ma=-(int32_t)value*100;
+        if (i==DISCHARGE_OC) r.raw_ma=r.calibrated_ma=(int32_t)value*100;
+        for (unsigned ms=0;ms<=100;ms+=50) {
+            if (i==SOC_LOW) Protection_SOC(&s,&p,value,ms);
+            else Protection_Update(&s,&p,&r,ms);
+            for (unsigned level=0;level<3;++level)
+                assert(((s.active[level]&FAULT_BIT(i))!=0)==(ms==100));
+        }
+    }
+}
+
 int main(void)
 {
     BmsParameters p;
     Parameters_Defaults(&p);
     assert(Parameters_Valid(&p));
+    protection_groups(&p);
     assert(Dvc_ShuntMicroohms(&p.OtherElement)==250);
     DvcProfile encoded, profile;
     assert(Dvc_EncodeProtection(&p,&encoded) && encoded.current[9]==0x4f);
@@ -136,11 +159,13 @@ int main(void)
     assert((fault.active[0]&1u) && !(fault.active[1]&1u));
     r.u16VCellMax=3650;
     Protection_Update(&fault,&p,&r,1250);
+    assert(Protection_Drive(&fault,true,0,0)==12);
+    assert(Protection_Drive(&fault,true,0,15)==15);
     Protection_Update(&fault,&p,&r,2250);
     assert(Protection_Third(&fault)&1u);
-    assert(Protection_Drive(&fault,true,0)==12);
-    assert(Protection_Drive(&fault,true,DISCHARGE)==14);
-    assert(Protection_Drive(&fault,false,DISCHARGE)==0);
+    assert(Protection_Drive(&fault,true,0,15)==12);
+    assert(Protection_Drive(&fault,true,DISCHARGE,12)==14);
+    assert(Protection_Drive(&fault,false,DISCHARGE,12)==0);
     r.u16VCellMax=3550;
     Protection_Update(&fault,&p,&r,2450);
     Protection_Update(&fault,&p,&r,3450);

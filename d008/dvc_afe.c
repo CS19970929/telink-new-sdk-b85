@@ -10,7 +10,7 @@ enum {
     SCD_REG = 0x62, SCD_DELAY_REG = 0x63, SCD_ENABLE = 0x40,
     SCD_THRESHOLD_MASK = 0x3f, SCD_WRITABLE = SCD_ENABLE|SCD_THRESHOLD_MASK,
     ZERO_SAMPLE_MS = 340, CAMZ_TIMEOUT_MS = 1500, ZERO_POLL_MS = 20,
-    ZERO_MAX_MA = 240, DEAD_BAND_NORMAL_MA = 200, DEAD_BAND_FALLBACK_MA = 500
+    ZERO_MAX_MA = 240, BODY_DIODE_UV = 80, DEAD_BAND_NORMAL_MA = 200, DEAD_BAND_FALLBACK_MA = 500
 };
 
 static const BmsParameters *setup;
@@ -65,6 +65,13 @@ bool Dvc_ReadProfile(const BmsParameters *p, DvcProfile *out)
     return true;
 }
 
+static int32_t cc1_uv(const uint8_t *header)
+{
+    uint16_t code=be16(header+2);
+    int32_t signed_code=code<0x8000u ? code : (int32_t)code-65536;
+    return signed_code*5;
+}
+
 static int32_t cc2_code(const uint8_t *header)
 {
     int32_t cc2=((int32_t)header[4]<<12) | (header[5]<<4) | (header[6]>>4);
@@ -105,6 +112,8 @@ static AfeResult calibrate_zero(const OtherParameters *o, uint32_t ms)
     if (!dvc_read(0,header,sizeof(header)) || (header[6]&FET_FEEDBACK_MASK)) return AFE_ERROR;
     if (header[1]&STATUS_PD) return AFE_OK;
     if (!(header[1]&CC2_DONE)) return ms-zero_started_ms>=ZERO_SAMPLE_MS ? AFE_OK : AFE_WAIT;
+    int32_t uv=cc1_uv(header);
+    if ((header[1]&CC1_DONE) && (uv>=BODY_DIODE_UV || uv<=-BODY_DIODE_UV)) return AFE_OK;
     int32_t ma=raw_current(o,cc2_code(header));
     if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_OK;
     if (zero_stage==ZERO_AFTER) {
@@ -122,7 +131,8 @@ static AfeResult calibrate_zero(const OtherParameters *o, uint32_t ms)
 
 void Dvc_Begin(const BmsParameters *p,bool recalibrate)
 {
-    setup=Dvc_EncodeProtection(p,&expected) ? p : 0;
+    unsigned cells=p->OtherElement.u16Sys_SeriesNum;
+    setup=(cells>=4 && cells<=D008_MAX_CELLS && Dvc_EncodeProtection(p,&expected)) ? p : 0;
     setup_index=seen=progress=reverse_direction=0;
     startup=(DvcStartup){0};
     activity_started=outputs_known=false;
@@ -260,11 +270,9 @@ AfeResult Dvc_Sample(const BmsParameters *p,uint32_t ms,DvcReading *out)
     }
     /* 同口续流及硬件复归只接受本次 CC1 完成标志。业务积分使用独立的 CC2。 */
     if (header[1]&CC1_DONE) {
-        uint16_t code=be16(header+2);
-        int32_t cc1=code<0x8000u ? code : (int32_t)code-65536;
-        int32_t uv=cc1*5;
-        if (uv>=80) reverse_direction=DISCHARGE;
-        else if (uv<=-80) reverse_direction=CHARGE;
+        int32_t uv=cc1_uv(header);
+        if (uv>=BODY_DIODE_UV) reverse_direction=DISCHARGE;
+        else if (uv<=-BODY_DIODE_UV) reverse_direction=CHARGE;
     }
     return AFE_OK;
 }

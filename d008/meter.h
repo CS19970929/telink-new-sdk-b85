@@ -7,11 +7,11 @@
 #define SECOND_TICKS (1000u * TICKS_PER_MS)
 #define MAX_MEASURED_GAP (5u * SAMPLE_TICKS)
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t last_tick, ms, sub_ms_ticks;
 } BmsTime;
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t last_tick;
     int32_t last_ma, remainder;
     uint32_t discharge_remainder;

@@ -31,7 +31,7 @@ typedef struct {
     uint8_t current[11], voltage[4];
 } DvcProfile;
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t update_id;
     OtherParameters OtherElement;
     ProtectLimit PRT_E2ROMParas[LIMIT_COUNT];

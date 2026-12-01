@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum { RTU_PENDING=257, RTU_CAPACITY=256 };
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t opened_ms, fragment_ms;
     uint16_t token, generation;
     uint8_t received, frame[79];

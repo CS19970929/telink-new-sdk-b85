@@ -10,6 +10,7 @@ void App_PrepareOta(uint32_t ms) {(void)ms;++prepared;}
 bool App_Busy(void) {return false;}
 void App_FinishOta(void) {++finished;}
 void App_ReclaimFlash(void) {}
+bool wired_transmitting(void) {return false;}
 void wired_pause_frame(void) {}
 SaveStep App_Checkpoint(uint32_t ms)
 {

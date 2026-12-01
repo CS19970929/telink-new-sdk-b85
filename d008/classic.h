@@ -34,7 +34,7 @@ typedef struct {
     uint8_t BMS_SerialNumber[CLASSIC_ID_BYTES];
 } ProductionInfo;
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint16_t u16VCell[CLASSIC_CELL_WORDS];
     uint16_t u16VCellMax, u16VCellMin, u16VCellMaxPosition, u16VCellMinPosition;
     uint16_t u16VCellDelta, u16VCellTotle;

@@ -37,6 +37,7 @@ CASES = (
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--a002", type=Path, help="指定提交的 A002 源码工作树")
+    cli.add_argument("--packed", action="store_true", help="同时使用 TC32 的结构打包和短枚举选项")
     args = cli.parse_args()
     compiler = os.environ.get("HOST_CC") or shutil.which("cc") or shutil.which("gcc")
     if not compiler and os.name == "nt":
@@ -45,12 +46,13 @@ def main():
         cli.error("请设置 HOST_CC")
     env = dict(os.environ)
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
+    layout = ["-fpack-struct", "-fshort-enums"] if args.packed else []
     with tempfile.TemporaryDirectory(prefix="d008-classic-host-") as output:
         for name, units, options, scenarios in CASES:
             exe = Path(output) / (name + (".exe" if os.name == "nt" else ""))
             case = name.split("-")[0]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-                            *options, "-I", str(ROOT), str(ROOT / "tests" / (case + "_test.c")),
+                            *layout, *options, "-I", str(ROOT), str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
                            cwd=output, env=env, check=True)
             for scenario in scenarios:

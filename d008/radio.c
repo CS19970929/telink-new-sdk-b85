@@ -266,7 +266,7 @@ void product_radio_poll(uint32_t ms)
         if (blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,8,response+sent,n)==BLE_SUCCESS &&
             (sent+=n)==response_size) response_size=0;
     }
-    if (reclaim_due && !App_Busy() && blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
+    if (reclaim_due && !App_Busy() && !wired_transmitting() && blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
         reclaim_due=false;
         App_ReclaimFlash();
     }

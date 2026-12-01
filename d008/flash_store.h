@@ -6,7 +6,7 @@ typedef enum { CONFIG_DATA, SOC_DATA, EVENT_DATA, STORAGE_DOMAINS } FlashDomain;
 typedef enum { FLASH_EMPTY, FLASH_LOADED, FLASH_WAIT, FLASH_SAVED, FLASH_FAILED } FlashResult;
 typedef enum { SAVE_DONE, SAVE_MORE, SAVE_WAIT, SAVE_ERROR } SaveStep;
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t update_id;
     uint8_t count;
     uint8_t events[CLASSIC_LOG_COUNT][2];

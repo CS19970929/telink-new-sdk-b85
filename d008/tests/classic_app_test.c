@@ -222,7 +222,7 @@ static void protection(void)
     assert(hardware_outputs==12 && !SystemStatus.sample_ok && g_stCellInfoReport.u16VCellMax==3670);
     run_until(3600);
     assert(!hardware_outputs && !SystemStatus.afe_ready && System_ErrFlag.afe);
-    assert(App_Feature(3,false,now));
+    assert(!App_Feature(3,false,now));
     read_failure=false; ma=0; sensed_direction=0; high_mv=3301;
     run_until(10000);
     assert(SystemStatus.sample_ok && !System_ErrFlag.afe && !hardware_outputs);

@@ -115,14 +115,22 @@ uint16_t Protection_WireBits(uint16_t active)
     return result;
 }
 
-uint8_t Protection_Drive(const Protection *s,bool enabled,uint8_t reverse_direction)
+uint8_t Protection_Drive(const Protection *s,bool enabled,uint8_t reverse_direction,uint8_t previous_drive)
 {
     uint16_t active=Protection_Third(s);
-    if (!enabled || (s->hardware&SCD) || (active&(FAULT_BIT(MOS_HOT)|FAULT_BIT(CELL_DELTA))))
+    const unsigned common=FAULT_BIT(MOS_HOT)|FAULT_BIT(CELL_DELTA);
+    uint16_t pending=s->pending[2]&~s->active[2];
+    if (!enabled || (s->hardware&SCD) || (active&common))
         return 0;
     const unsigned charge_faults=OVERVOLTAGE|FAULT_BIT(CHARGE_OC)|FAULT_BIT(CHARGE_HOT)|FAULT_BIT(CHARGE_COLD);
     const unsigned discharge_faults=UNDERVOLTAGE|FAULT_BIT(DISCHARGE_OC)|FAULT_BIT(DISCHARGE_HOT)|FAULT_BIT(DISCHARGE_COLD);
-    bool charge=(active&charge_faults)==0, discharge=(active&discharge_faults)==0;
+    /* 开管前已达到三级阈值时，等待这一侧的确认计时。 */
+    unsigned charge_inhibit=active, discharge_inhibit=active;
+    if ((previous_drive&3u)!=3u) charge_inhibit|=pending;
+    if ((previous_drive&12u)!=12u) discharge_inhibit|=pending;
+    bool charge=(charge_inhibit&(charge_faults|common))==0;
+    bool discharge=(discharge_inhibit&(discharge_faults|common))==0;
+    if (pending&common) reverse_direction=0;
     /* 10b 由 DVC 按实时续流条件驱动，MCU 保留被保护侧关断请求和故障锁存。 */
     unsigned chg=charge ? 3 : (discharge && reverse_direction==DISCHARGE ? 2 : 0);
     unsigned dsg=discharge ? 3 : (charge && reverse_direction==CHARGE ? 2 : 0);

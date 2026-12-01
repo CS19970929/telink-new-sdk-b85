@@ -16,7 +16,7 @@ static const uint16_t lengths[STORAGE_DOMAINS]={CONFIG_BYTES,SOC_BYTES,LOG_BYTES
 static const uint8_t versions[STORAGE_DOMAINS]={1,1,1};
 static const uint8_t dvc_index[DVC_SETTINGS_WORDS]={2,3,4,5,6,7,8,9,11,12,13,17,18,19};
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t latest, sequence, pending;
     uint16_t next[2], written;
     bool ready;
@@ -200,9 +200,12 @@ FlashResult Flash_Reclaim(FlashDomain domain)
     Journal *j=&journals[domain];
     unsigned stride=slots[domain];
     if (!j->ready) return FLASH_FAILED;
-    if (!j->latest || j->pending || j->next[0]+stride<=SECTOR_BYTES ||
+    if (!j->latest || j->next[0]+stride<=SECTOR_BYTES ||
         j->next[1]+stride<=SECTOR_BYTES) return FLASH_SAVED;
     unsigned spare=j->latest<starts[domain]+SECTOR_BYTES;
+    if (j->pending && j->written==HEADER_BYTES+lengths[domain]+4u) return FLASH_SAVED;
+    unsigned pending_sector=j->pending>=starts[domain]+SECTOR_BYTES;
+    if (j->pending && pending_sector==spare) j->pending=0;
     for (unsigned attempts=0;attempts<FLASH_ATTEMPTS;++attempts) {
         store_deferred=false;
         if (erase_sector(domain,spare)) return FLASH_SAVED;

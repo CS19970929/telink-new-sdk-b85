@@ -95,7 +95,7 @@ static uint16_t word_at_status(unsigned i)
     case 19: return (FaultState.hardware&OCD) ? 0x0100 : 0;
     case 20: return (FaultState.hardware&SCD) ? 1 : 0;
     case 21: return (!SystemStatus.afe_ready ? 1u : 0u) |
-        ((g_stCellInfoReport.fet&3u)<<2) | (SystemStatus.sample_ok ? 0x0400u : 0u) |
+        ((SystemStatus.sample_ok ? g_stCellInfoReport.fet&3u : 0u)<<2) | (SystemStatus.sample_ok ? 0x0400u : 0u) |
         (SystemStatus.balance ? 0x1000u : 0u) | (SystemStatus.shutting_down ? 0x2000u : 0u);
     case 22: return (FaultState.hardware&SCD) ? 2 : 0;
     case 23: return App_FunctionStatus();

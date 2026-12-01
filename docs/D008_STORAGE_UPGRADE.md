@@ -1,5 +1,7 @@
 # D008 存储及升级
 
+> 本页记录硬件参考分支的历史实现。Classic 的当前合同见 [D008 Classic](D008_CLASSIC.md)。
+
 适用 `feature/d008-clean-rebuild` 的独立固件。产品默认值在 `d008/product.c`，记录布局在 `d008/store.c`，生命周期在 `d008/device.c`。参数协议和替换验收见 [D008 产品替换验证](D008_REPLACEMENT.md)。
 
 ## Flash 布局

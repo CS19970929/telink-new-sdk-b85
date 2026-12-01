@@ -4,13 +4,13 @@
 
 enum { SOC_MAX_CYCLES = UINT16_MAX-1 };
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint64_t remaining_uas, discharge_remainder_uas;
     uint32_t update_id;
     uint16_t capacity_dah, cycles;
 } SocRecord;
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     SocRecord value;
     Meter meter;
     uint64_t omitted_ticks;

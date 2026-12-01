@@ -5,7 +5,7 @@
 #define UNDERVOLTAGE (FAULT_BIT(UV)|FAULT_BIT(PACK_UV))
 #define OVERVOLTAGE (FAULT_BIT(OV)|FAULT_BIT(PACK_OV))
 
-typedef struct {
+typedef struct __attribute__((aligned(4))) {
     uint32_t since[LIMIT_COUNT][3], load_since, occ_since, voltage_since[2];
     uint16_t active[3], pending[3];
     uint8_t hardware, voltage_recovering;
@@ -21,7 +21,7 @@ uint8_t Protection_Ack(Protection *state, const BmsParameters *p, const CellInfo
 void Protection_Acknowledged(Protection *state, uint8_t requested, uint8_t alarm_readback);
 uint16_t Protection_Third(const Protection *state);
 uint16_t Protection_WireBits(uint16_t active);
-uint8_t Protection_Drive(const Protection *state, bool enabled, uint8_t reverse_direction);
+uint8_t Protection_Drive(const Protection *state, bool enabled, uint8_t reverse_direction, uint8_t previous_drive);
 bool Balance_Allowed(const Protection *state, const CellInfoReport *report, uint8_t drive);
 uint32_t Balance_Select(const OtherParameters *p, const CellInfoReport *report, uint32_t previous,
                         uint8_t *first);

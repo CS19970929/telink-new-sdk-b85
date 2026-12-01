@@ -1,50 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
-project(bms_core LANGUAGES C)
+project(d008_classic NONE)
 
-# This target deliberately has no MCU/AFE/SDK dependency. Firmware products
-# compile these same files with TC32; a future STM32 target can link this library.
-add_library(bms_core STATIC
-    bms/core/storage_record.c
-    bms/core/bms_soc.c
-    bms/core/bms_state.c
-    bms/core/bms_sw_protection.c
-    bms/core/bms_crc.c
-    bms/core/bms_afe_hw_access.c
-    bms/core/bms_sleep_config.c
-    bms/core/bms_sleep_status.c)
-target_include_directories(bms_core PUBLIC bms/core)
-target_include_directories(bms_core PRIVATE bms/products/d008 bms/products)
-target_compile_features(bms_core PUBLIC c_std_99)
-if(MSVC)
-    target_compile_options(bms_core PRIVATE /W4 /WX)
-else()
-    target_compile_options(bms_core PRIVATE -Wall -Wextra -Werror)
-endif()
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+
+add_custom_target(d008_classic_elf
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/d008/build.py"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM)
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(storage_record_host_test tests/storage_record_host_test.c)
-    target_link_libraries(storage_record_host_test PRIVATE bms_core)
-    add_test(NAME storage_journal COMMAND storage_record_host_test)
-    add_executable(bms_core_host_test tests/bms_core_host_test.c)
-    target_link_libraries(bms_core_host_test PRIVATE bms_core)
-    add_test(NAME portable_core COMMAND bms_core_host_test)
-    add_executable(bms_soc_host_test tests/bms_soc_host_test.c)
-    target_link_libraries(bms_soc_host_test PRIVATE bms_core)
-    add_test(NAME portable_soc COMMAND bms_soc_host_test)
-    add_executable(bms_public_headers_host_test tests/bms_public_headers_host_test.c)
-    target_link_libraries(bms_public_headers_host_test PRIVATE bms_core)
-    target_include_directories(bms_public_headers_host_test PRIVATE bms/app)
-    add_test(NAME public_headers_and_clock COMMAND bms_public_headers_host_test)
-    add_executable(bms_sleep_policy_host_test tests/bms_sleep_policy_host_test.c)
-    target_link_libraries(bms_sleep_policy_host_test PRIVATE bms_core)
-    add_test(NAME portable_sleep_policy COMMAND bms_sleep_policy_host_test)
-    # These tests contain executable assertions, including with Release builds.
-    foreach(test_target storage_record_host_test bms_core_host_test bms_soc_host_test bms_public_headers_host_test bms_sleep_policy_host_test)
-        if(MSVC)
-            target_compile_options(${test_target} PRIVATE /W4 /WX /UNDEBUG)
-        else()
-            target_compile_options(${test_target} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-        endif()
-    endforeach()
+    add_test(NAME d008_classic_host
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/d008/tests/run.py")
 endif()
