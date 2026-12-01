@@ -159,6 +159,29 @@ static void independent_initialization(void)
     assert(store_open_config(&readback,&defaults)==STORE_VALID);
     assert(!memcmp(&defaults,&readback,sizeof(defaults)));
     assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
+    /* 两个扇区全满时，新装配提交不得先擦除最后一份旧装配记录。 */
+    memset(flash,255,sizeof(flash));
+    assert(store_open_config(&readback,&wrong)==STORE_BLANK);
+    for (unsigned i=0;i<16;++i) {
+        wrong.capacity_dah=200+i;
+        assert(store_append(CONFIG_DATA,&wrong,sizeof(wrong)));
+    }
+    memcpy(baseline,flash,sizeof(flash));
+    const unsigned cuts[]={0,1,97,4095,4096,4097,4352,4392,4393,4400};
+    for (unsigned i=0;i<sizeof(cuts)/sizeof(*cuts);++i) {
+        memcpy(flash,baseline,sizeof(flash));
+        assert(store_open_config(&readback,&defaults)==STORE_CONFLICT);
+        budget=(int)cuts[i];
+        bool committed=store_append(CONFIG_DATA,&defaults,sizeof(defaults));
+        budget=-1;
+        assert(store_open_config(&readback,&defaults)==(committed?STORE_VALID:STORE_CONFLICT));
+        assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
+        assert(store_open_config(&readback,&defaults)==STORE_VALID);
+        assert(!memcmp(&readback,&defaults,sizeof(defaults)));
+        assert(store_open_config(&readback,&wrong)==STORE_CONFLICT);
+        assert(store_append(CONFIG_DATA,&wrong,sizeof(wrong)));
+        assert(store_open_config(&readback,&wrong)==STORE_VALID);
+    }
     puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly rebuild");
 }
 

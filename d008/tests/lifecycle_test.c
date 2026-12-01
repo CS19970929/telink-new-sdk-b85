@@ -18,7 +18,7 @@ static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
 static uint32_t ms, fail_read_once;
-static bool powered, fail_setup, fail_verify, busy_ota, blackout_log, deny_writes;
+static bool powered, fail_setup, fail_verify, busy_ota, preparing_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off, fail_drive_once;
 static bool wrote_config, write_before_setup, fail_verify_log;
 uint8_t device_address[6];
@@ -143,7 +143,7 @@ bool wired_busy(void) {return false;}
 bool wired_reply_pending(void) {return false;}
 bool product_radio_reply_pending(void) {return false;}
 bool update_active(void) {return busy_ota;}
-bool update_preparing(void) {return false;}
+bool update_preparing(void) {return preparing_ota;}
 
 static void run_for(unsigned duration)
 {
@@ -425,12 +425,14 @@ static void deployment_updates_test(void)
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
-    if (argc>1 && (!strcmp(argv[1],"assembly-change") || !strcmp(argv[1],"chemistry-change"))) {
+    if (argc>1 && (!strcmp(argv[1],"assembly-change") || !strcmp(argv[1],"chemistry-change") ||
+                   !strcmp(argv[1],"assembly-interrupted"))) {
         memset(flash,255,sizeof(flash));
         Config old, next, saved;
-        config_defaults(&old,argc>1 && !strcmp(argv[1],"chemistry-change")?16:23,
-                        !strcmp(argv[1],"chemistry-change"));
-        config_defaults(&next,16,false);
+        bool chemistry_change=!strcmp(argv[1],"chemistry-change");
+        config_defaults(&old,chemistry_change?D008_CELLS:D008_CELLS==16?23:16,
+                        chemistry_change?!D008_NMC:D008_NMC);
+        config_defaults(&next,D008_CELLS,D008_NMC);
         old.sn[0]='X'; old.offset_ma=123;
         assert(store_open_config(&saved,&old)==STORE_BLANK);
         assert(store_append(CONFIG_DATA,&old,sizeof(old)));
@@ -439,19 +441,58 @@ int main(int argc,char **argv)
         SocSnapshot snapshot=soc_snapshot(&prior,&old);
         assert(store_open(SOC_DATA,NULL,sizeof(snapshot))==STORE_BLANK);
         assert(store_append(SOC_DATA,&snapshot,sizeof(snapshot)));
+        if (!strcmp(argv[1],"assembly-interrupted")) {
+            SocSnapshot invalid={0};
+            assert(store_append(SOC_DATA,&invalid,sizeof(invalid)));
+        }
         assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
         powered=true;
         device_init();
-        assert(!device.configured && device.config.cells==16 && !device.config.nmc);
+        assert(!device.configured && device.config.cells==D008_CELLS && device.config.nmc==D008_NMC);
         assert(device.config.sw[PACK_OV].trip==next.sw[PACK_OV].trip);
         assert(device.config.sn[0]=='X' && device.config.offset_ma==123);
         run_for(6000);
         assert(device.configured && device.valid && drive==15);
-        assert(store_open_config(&saved,&next)==STORE_VALID && saved.cells==16 && !saved.nmc);
+        assert(store_open_config(&saved,&next)==STORE_VALID && saved.cells==D008_CELLS && saved.nmc==D008_NMC);
         assert(device.soc.initialized && device.soc.state.percent!=76 && soc_cycles(&device.soc,&next)==0);
         uint16_t event=0;
         assert(store_event_at(0,&event) && event==0x55ab);
         puts("PASS lifecycle: assembly rebuild, SOC invalidation, board identity and independent log");
+        return 0;
+    }
+    if (argc>1 && (!strcmp(argv[1],"ota-unconfigured") || !strcmp(argv[1],"ota-no-proof"))) {
+        memset(flash,255,sizeof(flash));
+        bool no_proof=!strcmp(argv[1],"ota-no-proof");
+        powered=!no_proof;
+        deny_writes=true;
+        device_init();
+        run_for(1000);
+        assert(!device.configured && !drive);
+        if (no_proof) {
+            /* 没有反馈或 WDT 证据时，保留维护入口而不假定硬件已安全关断。 */
+            assert(device_prepare_ota()==OTA_PREPARE_BLOCKED);
+            device_release_ota();
+            powered=true;
+        } else {
+            assert(device_request_shutdown(ms));
+            preparing_ota=true;
+            run_for(200);
+            assert(!power_cut && !terminate);
+            assert(device_prepare_ota()==OTA_PREPARE_READY);
+            bool saved=false;
+            assert(device_checkpoint(&saved)==SAVE_ERROR);
+            busy_ota=true;
+            preparing_ota=false;
+            unsigned reads=dvc_reads, writes=flash_writes;
+            run_for(6000);
+            assert(!power_cut && !drive && dvc_reads==reads && flash_writes==writes);
+            busy_ota=false;
+            device_release_ota();
+        }
+        deny_writes=false;
+        run_for(6500);
+        assert(device.configured && device.valid && drive==15);
+        puts("PASS lifecycle: OTA with invalid business data, shutdown preemption and safe recovery");
         return 0;
     }
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");

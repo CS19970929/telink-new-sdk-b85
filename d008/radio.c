@@ -72,6 +72,7 @@ static void stack_flash(u8 event,u32 start,u32 end)
 static int receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
+    if (update_active() || update_preparing()) return 0;
     if (p->l2capLen>3 && p->l2capLen<=D008_ATT_MTU && !request_size && !response_size) {
         unsigned n=p->l2capLen-3;
         memcpy(request,&p->value,n); request_size=n;
@@ -89,6 +90,9 @@ static int ota_receive(void *packet)
         if ((unsigned)p->l2capLen!=expected+3) return 0;
         if (ble_updating || ota_stage!=OTA_IDLE) return 0;
         memcpy(ota_start_request.bytes,p,__builtin_offsetof(rf_packet_att_write_t,value)+expected);
+        /* 维护优先；丢弃未完成的旧业务事务，禁止 OTA 后重放参数写请求。 */
+        request_size=response_size=sent=0;
+        rtu_reset(&session);
         ota_stage=OTA_START_QUEUED;
         return 0;
     }
