@@ -9,6 +9,7 @@ bool afe_read_profile(const Config *c,AfeProfile *out);
 void afe_begin(const Config *config,bool recalibrate);
 AfeResult afe_setup_step(uint32_t ms);
 bool afe_setup_safe(void);
+bool afe_watchdog_armed(void);
 bool afe_read_fets(uint8_t *fet);
 bool afe_confirm_off(uint32_t ms);
 AfeResult afe_sample(const Config *config, uint32_t ms, Sample *out);

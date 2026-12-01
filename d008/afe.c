@@ -11,7 +11,7 @@ enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x8
 static const Config *setup;
 static DvcStartup startup;
 static uint8_t setup_index, seen, progress, drive_cache;
-static bool outputs_known, activity_started;
+static bool outputs_known, activity_started, watchdog_armed;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 static bool zero_checked;
@@ -188,7 +188,11 @@ AfeResult afe_setup_step(uint32_t ms)
             if (result==DVC_STARTUP_WAIT) return AFE_WAIT;
             if (result!=DVC_STARTUP_OK || !dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) ||
                 !prepare_startup_scd()) return AFE_ERROR;
-        } else if (!dvc_set(s->reg,value,s->writable)) return AFE_ERROR;
+        } else {
+            bool written=dvc_set(s->reg,value,s->writable);
+            if (s->reg==WDT_REG) watchdog_armed=written;
+            if (!written) return AFE_ERROR;
+        }
         ++setup_index;
         return AFE_WAIT;
     }
@@ -206,6 +210,8 @@ AfeResult afe_setup_step(uint32_t ms)
     return AFE_OK;
 }
 
+bool afe_watchdog_armed(void) {return watchdog_armed;}
+
 bool afe_setup_safe(void)
 {
     /* 输出已核验关闭，0x63 / 0x62 已写入并读回正式短路参数。 */
@@ -219,7 +225,8 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     uint8_t watchdog;
     /* IWT 复位后回到关闭档。此时不得沿用驱动或保护已配置的缓存。 */
     if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
-    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
+    watchdog_armed=(watchdog&WDT_MASK)==WDT_CONFIG;
+    if (!watchdog_armed) return AFE_UNSAFE;
     if (!dvc_read(0,header,sizeof(header))) return AFE_ERROR;
     uint8_t flags = header[1] & ADC_DONE; /* 0x01 的 VADF 与 CC2F 读清 */
     seen |= flags; progress |= flags;
@@ -293,7 +300,7 @@ bool afe_read_fets(uint8_t *fet)
 bool afe_confirm_off(uint32_t ms)
 {
     uint8_t fet;
-    return afe_disable_outputs(ms) && afe_read_fets(&fet) && !fet;
+    return afe_disable_outputs(ms) && dvc_read(0x06,&fet,1) && !(fet&FET_FEEDBACK_MASK);
 }
 
 bool afe_ack(uint8_t flags, uint8_t *remaining)

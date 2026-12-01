@@ -143,6 +143,7 @@ bool wired_busy(void) {return false;}
 bool wired_reply_pending(void) {return false;}
 bool product_radio_reply_pending(void) {return false;}
 bool update_active(void) {return busy_ota;}
+bool update_preparing(void) {return false;}
 
 static void run_for(unsigned duration)
 {
@@ -424,6 +425,35 @@ static void deployment_updates_test(void)
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
+    if (argc>1 && (!strcmp(argv[1],"assembly-change") || !strcmp(argv[1],"chemistry-change"))) {
+        memset(flash,255,sizeof(flash));
+        Config old, next, saved;
+        config_defaults(&old,argc>1 && !strcmp(argv[1],"chemistry-change")?16:23,
+                        !strcmp(argv[1],"chemistry-change"));
+        config_defaults(&next,16,false);
+        old.sn[0]='X'; old.offset_ma=123;
+        assert(store_open_config(&saved,&old)==STORE_BLANK);
+        assert(store_append(CONFIG_DATA,&old,sizeof(old)));
+        Soc prior={0};
+        soc_manual(&prior,&old,76,0); soc_set_cycles(&prior,&old,5);
+        SocSnapshot snapshot=soc_snapshot(&prior,&old);
+        assert(store_open(SOC_DATA,NULL,sizeof(snapshot))==STORE_BLANK);
+        assert(store_append(SOC_DATA,&snapshot,sizeof(snapshot)));
+        assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
+        powered=true;
+        device_init();
+        assert(!device.configured && device.config.cells==16 && !device.config.nmc);
+        assert(device.config.sw[PACK_OV].trip==next.sw[PACK_OV].trip);
+        assert(device.config.sn[0]=='X' && device.config.offset_ma==123);
+        run_for(6000);
+        assert(device.configured && device.valid && drive==15);
+        assert(store_open_config(&saved,&next)==STORE_VALID && saved.cells==16 && !saved.nmc);
+        assert(device.soc.initialized && device.soc.state.percent!=76 && soc_cycles(&device.soc,&next)==0);
+        uint16_t event=0;
+        assert(store_event_at(0,&event) && event==0x55ab);
+        puts("PASS lifecycle: assembly rebuild, SOC invalidation, board identity and independent log");
+        return 0;
+    }
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
@@ -459,12 +489,14 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
+        assert(device_prepare_ota()==OTA_PREPARE_READY);
         busy_ota=true;
         samples_for(200);
         assert(!drive);
         busy_ota=false;
+        device_release_ota();
         fail_drive_once=true;
-        samples_for(200);
+        run_for(400);
         assert(!drive && !device.valid && device.afe_fault);
         run_for(6000);
         assert(drive==15 && device.valid);
@@ -516,8 +548,12 @@ int main(int argc,char **argv)
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);
     fail_off=true;
-    assert(!device_prepare_ota());
+    assert(device_prepare_ota()==OTA_PREPARE_WAIT);
+    unsigned quiet_reads=dvc_reads;
     fail_off=false;
+    run_for(5000);
+    assert(dvc_reads==quiet_reads && device_prepare_ota()==OTA_PREPARE_READY);
+    device_release_ota();
     run_for(6000);
     unsigned pending=history_count();
     for (unsigned i=0;i<100;++i) history_note(6+i%2,ms+i);
@@ -525,7 +561,7 @@ int main(int argc,char **argv)
     unsigned writes=flash_writes;
     run_for(3000);
     assert(flash_writes==writes && store_events()==1 && pending>=2);
-    assert(device_prepare_ota() && !drive);
+    assert(device_prepare_ota()==OTA_PREPARE_READY && !drive);
     bool soc_saved=false;
     fail_verify_log=true;
     assert(device_checkpoint(&soc_saved)==SAVE_MORE);
@@ -541,10 +577,10 @@ int main(int argc,char **argv)
     assert(exchange(&logs,frames,sizeof(frames),reply)==205 && reply[3]==7);
     writes=flash_writes;
     busy_ota=true;
-    device_release_ota();
     run_for(2000);
     assert(!drive && flash_writes==writes && !device_request_shutdown(ms));
     busy_ota=false;
+    device_release_ota();
     run_for(400);
     assert(drive==15);
 

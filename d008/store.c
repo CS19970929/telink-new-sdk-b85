@@ -86,8 +86,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
         count=0;
         log_epoch=log_update=log_factory=0;
     }
-    bool dirty=false, conflict=false;
-    uint32_t conflict_seq=0;
+    bool dirty=false, latest_conflict=false;
     for (unsigned sector=0;sector<2;++sector) {
         for (unsigned off=0;off<SECTOR;off+=stride[d]) {
             uint32_t address=base[d]+sector*SECTOR+off;
@@ -99,22 +98,20 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             dirty=true; j->next[sector]=off+stride[d];
             if (!valid(d,slot,size)) continue;
             uint32_t seq=get32(slot+8);
+            bool incompatible=false;
             if (assembly) {
                 Config candidate;
                 memcpy(&candidate,slot+12,sizeof(candidate));
-                if (candidate.cells!=assembly->cells || candidate.nmc!=assembly->nmc) {
-                    if (!conflict || (int32_t)(seq-conflict_seq)>0) conflict_seq=seq;
-                    conflict=true;
-                    continue;
-                }
+                incompatible=candidate.cells!=assembly->cells || candidate.nmc!=assembly->nmc;
                 Config final=candidate;
-                config_apply_updates(&final);
+                if (!incompatible) config_apply_updates(&final);
                 if (!config_valid(&final) && !config_valid(&candidate)) continue;
             }
-            j->trusted_sectors|=1u<<sector;
+            if (!incompatible) j->trusted_sectors|=1u<<sector;
             if (d==EVENT_DATA) index_log(slot+12,seq,address);
             if (!j->latest || (int32_t)(seq-j->sequence)>0) {
                 j->latest=address; j->sequence=seq;
+                latest_conflict=incompatible;
                 if (d==EVENT_DATA) {
                     log_update=get32(slot+16);
                     log_factory=get32(slot+20);
@@ -123,8 +120,9 @@ static StoreResult scan(Domain d,void *latest,unsigned size,const Config *assemb
             }
         }
     }
-    if (conflict && (!j->latest || (int32_t)(conflict_seq-j->sequence)>=0)) return STORE_CONFLICT;
+    /* 旧装配记录仍是序号及掉电保护的依据；绝不将其作为运行参数。 */
     j->ready=true;
+    if (latest_conflict) return STORE_CONFLICT;
     return j->latest ? STORE_VALID : dirty ? STORE_BAD : STORE_BLANK;
 }
 

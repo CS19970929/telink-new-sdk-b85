@@ -15,10 +15,10 @@ uint8_t device_address[6];
  * SEQ_ERR。65 可承载普通参数组，DVC 整组使用现有 0x42 分片事务。 */
 enum { D008_ATT_MTU=65 };
 static uint16_t lock_command, normal_interval, normal_latency, normal_timeout;
-static bool ble_updating, protection_ready, ota_offline_retry;
-enum { OTA_IDLE, OTA_START_QUEUED, OTA_SAVING } ota_stage;
-enum { OTA_PREPARE_MS=400, OTA_OFFLINE_SAVE_MS=1800, OTA_SAVE_RETRY_MS=5 };
-static bool ota_soc_saved, ota_offline_started;
+static bool ble_updating, protection_ready;
+enum { OTA_IDLE, OTA_START_QUEUED, OTA_WAIT_SAFE, OTA_SAVING } ota_stage;
+enum { OTA_SAFE_MS=6000, OTA_PREPARE_MS=400, OTA_SAVE_RETRY_MS=5 };
+static bool ota_soc_saved;
 static uint32_t ota_prepare_ms, ota_attempt_ms;
 static union {
     rf_packet_att_write_t packet;
@@ -120,18 +120,17 @@ static void ota_result(int result)
     if (result==OTA_SUCCESS) return;
     ble_updating=false;
     update_lock(true);
+    device_release_ota();
     if (blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         bls_pm_setManualLatency(normal_latency);
         if (normal_interval && normal_timeout)
             bls_l2cap_requestConnParamUpdate(normal_interval,normal_interval,normal_latency,normal_timeout);
     }
 }
-static void ota_prepare_failed(uint8_t reason,bool retry_offline)
+static void ota_prepare_failed(uint8_t reason)
 {
     ota_stage=OTA_IDLE;
     device_release_ota();
-    ota_offline_retry=retry_offline;
-    ota_offline_started=false;
     if ((ota_ccc[0]&1) && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         ota_result_t result={CMD_OTA_RESULT,reason,0};
         blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,12,(u8 *)&result,sizeof(result));
@@ -140,47 +139,41 @@ static void ota_prepare_failed(uint8_t reason,bool retry_offline)
 
 static void ota_checkpoint_poll(uint32_t ms)
 {
-    bool connected=blc_ll_getCurrentState()==BLS_LINK_STATE_CONN;
+    if (ota_stage==OTA_IDLE) return;
+    if (blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
+        ota_prepare_failed(OTA_FLOW_ERR);
+        return;
+    }
     if (ota_stage==OTA_START_QUEUED) {
-        if (!connected || !device_prepare_ota()) {
-            ota_prepare_failed(OTA_FLOW_ERR,false);
+        wired_pause_frame();
+        ota_stage=OTA_WAIT_SAFE;
+        ota_prepare_ms=ms;
+    }
+    if (ota_stage==OTA_WAIT_SAFE) {
+        OtaPrepare ready=device_prepare_ota();
+        if (ready==OTA_PREPARE_BLOCKED || ms-ota_prepare_ms>=OTA_SAFE_MS) {
+            ota_prepare_failed(OTA_FLOW_ERR);
             return;
         }
-        wired_pause_frame();
+        if (ready==OTA_PREPARE_WAIT) return;
         ota_stage=OTA_SAVING;
-        ota_offline_retry=ota_soc_saved=false;
+        ota_soc_saved=false;
         ota_prepare_ms=ms;
         ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
     }
-    bool starting=ota_stage==OTA_SAVING;
-    if (!starting) {
-        if (!ota_offline_retry || connected || ble_updating || device_busy()) return;
-        if (!ota_offline_started) {
-            ota_offline_started=true;
-            ota_prepare_ms=ms;
-            ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
-        }
-    }
-    if (ms-ota_prepare_ms>=(starting?OTA_PREPARE_MS:OTA_OFFLINE_SAVE_MS)) {
-        ota_prepare_failed(OTA_WRITE_FLASH_ERR,starting);
-        return;
-    }
-    if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
-    SaveStep result=device_checkpoint(&ota_soc_saved);
-    if (result==SAVE_MORE) return;
-    ota_attempt_ms=ms;
-    if (result==SAVE_WAIT) return;
-    if (result==SAVE_ERROR) {
-        ota_prepare_failed(OTA_WRITE_FLASH_ERR,false);
-        return;
-    }
+    /* 业务数据尽力保存。失败或超时不阻塞修复固件。 */
+    if (ms-ota_prepare_ms<OTA_PREPARE_MS) {
+        if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
+        SaveStep result=device_checkpoint(&ota_soc_saved);
+        if (result==SAVE_MORE) return;
+        ota_attempt_ms=ms;
+        if (result==SAVE_WAIT) return;
+        if (result==SAVE_ERROR) device.storage_fault=true;
+    } else device.storage_fault=true;
     ota_stage=OTA_IDLE;
-    ota_offline_retry=false;
-    if (starting) {
-        if (device_prepare_ota()) otaWrite(&ota_start_request.packet);
-        else ota_prepare_failed(OTA_FLOW_ERR,false);
-        device_release_ota();
-    }
+    otaWrite(&ota_start_request.packet);
+    /* SDK 未接受 START 时解除保持；接受后直至结果回调或重启。 */
+    if (!ble_updating) device_release_ota();
 }
 
 static void disconnected(u8 event,u8 *data,int n)
@@ -190,8 +183,6 @@ static void disconnected(u8 event,u8 *data,int n)
     /* SDK 断链后还要写启动标志或清理目标槽。OTA 活动态和 Flash 锁由 SDK 收尾。 */
     if (ota_stage!=OTA_IDLE) {
         ota_stage=OTA_IDLE;
-        ota_offline_retry=true;
-        ota_offline_started=false;
         device_release_ota();
     }
     memset(ccc,0,2); memset(ota_ccc,0,2);
@@ -245,6 +236,7 @@ bool product_radio_reply_pending(void)
 void product_radio_poll(uint32_t ms)
 {
     ota_checkpoint_poll(ms);
+    if (ble_updating || update_preparing()) return;
     if (request_size) {
         unsigned size=rtu_channel(&session,request,request_size,response,ms);
         if (size==RTU_PENDING) return;

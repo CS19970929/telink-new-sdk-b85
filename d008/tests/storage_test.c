@@ -133,9 +133,24 @@ static void independent_initialization(void)
     assert(readback.capacity_dah==defaults.capacity_dah);
     assert(store_append(CONFIG_DATA,&wrong,sizeof(wrong)));
     assert(store_open_config(&readback,&defaults)==STORE_CONFLICT);
-    assert(!store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
+    assert(store_available(CONFIG_DATA) && readback.cells==wrong.cells);
+    memcpy(baseline,flash,sizeof(flash));
+    /* 覆盖两页记录和提交标记的掉电点。旧装配只作为轮转权威。 */
+    for (unsigned cut=0;cut<=4096+17+sizeof(defaults);++cut) {
+        memcpy(flash,baseline,sizeof(flash));
+        assert(store_open_config(&readback,&defaults)==STORE_CONFLICT);
+        budget=(int)cut;
+        bool committed=store_append(CONFIG_DATA,&defaults,sizeof(defaults));
+        budget=-1;
+        assert(store_open_config(&readback,&defaults)==(committed?STORE_VALID:STORE_CONFLICT));
+        assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
+        assert(store_open_config(&readback,&defaults)==STORE_VALID);
+        assert(!memcmp(&readback,&defaults,sizeof(defaults)));
+        assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
+    }
 
     memcpy(flash,baseline,sizeof(flash));
+    memset(flash,0x55,8192);
     assert(store_open_config(&readback,&defaults)==STORE_BAD);
     assert(store_append(CONFIG_DATA,&defaults,sizeof(defaults)));
     assert(store_prepare_space(CONFIG_DATA));
@@ -144,7 +159,7 @@ static void independent_initialization(void)
     assert(store_open_config(&readback,&defaults)==STORE_VALID);
     assert(!memcmp(&defaults,&readback,sizeof(defaults)));
     assert(!memcmp(flash+8192,baseline+8192,sizeof(flash)-8192));
-    puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly gate");
+    puts("NOR: independent old format take-over, spare recovery, power cuts, invalid fallback, read failure and assembly rebuild");
 }
 
 static void deferred_commit(void)

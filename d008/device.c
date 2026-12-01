@@ -11,8 +11,8 @@
 
 Device device;
 static enum { SETUP, INIT_STORAGE, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
-static bool init_storage_pending, boot_storage_pending, boot_logged;
-static bool failing, config_holding, ota_holding;
+static bool init_storage_pending, boot_storage_pending, boot_logged, assembly_rebuild_pending;
+static bool failing, config_holding, ota_holding, quiet_off, ota_safe;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
 static uint8_t sleep_tracking;
@@ -73,7 +73,17 @@ static void load_config(void)
     Config assembly;
     config_defaults(&assembly,D008_CELLS,D008_NMC);
     StoreResult state=store_open_config(&device.config,&assembly);
-    if (state==STORE_IO_ERROR || state==STORE_CONFLICT) device.storage_fault=true;
+    if (state==STORE_IO_ERROR) device.storage_fault=true;
+    assembly_rebuild_pending=state==STORE_CONFLICT;
+    if (assembly_rebuild_pending) {
+        /* 当前固件决定装配；保留同格式的板级身份、校准及已执行的更新编号。 */
+        memcpy(assembly.sn,device.config.sn,sizeof(assembly.sn));
+        assembly.offset_ma=device.config.offset_ma;
+        assembly.gain_ppm=device.config.gain_ppm;
+        memcpy(assembly.update_id,device.config.update_id,sizeof(assembly.update_id));
+        device.soc=(Soc){0};
+        soc_init_pending=true;
+    }
     if (state!=STORE_VALID) device.config=assembly;
     Config updated=device.config;
     bool changed=config_apply_updates(&updated);
@@ -92,7 +102,7 @@ static void load_config(void)
     }
     device.configured=state==STORE_VALID && !changed;
     init_storage_pending=(state==STORE_VALID && changed) ||
-        state==STORE_BLANK || state==STORE_BAD || state==STORE_IO_ERROR;
+        state==STORE_BLANK || state==STORE_BAD || state==STORE_IO_ERROR || assembly_rebuild_pending;
 }
 
 void device_init(void)
@@ -101,7 +111,7 @@ void device_init(void)
     device.allowed=device.configured ? CHARGE|DISCHARGE : 0;
     restore_runtime_storage();
     boot_storage_pending=init_storage_pending;
-    if (init_storage_pending) bls_ll_setAdvEnable(BLC_ADV_DISABLE);
+    /* BLE 维护入口不依赖业务参数建档。 */
     gpio_write(GPIO_PD7,1); dvc_bus_init();
     begin_setup(true);
 }
@@ -219,15 +229,20 @@ static bool factory_step(uint32_t ms)
     return true;
 }
 
-static void silence(uint32_t ms)
+static void enter_quiet(uint32_t ms,bool off)
 {
     /* 随后完全停止 I²C 访问，连诊断和读请求也不得喂到硬件 WDT。 */
-    (void)afe_disable_outputs(ms);
+    quiet_off=off;
     device.valid=device.hw_applied=false; device.afe_fault=true;
     config_holding=false;
     device.outputs=(Outputs){0};
     previous_good=current_seen=false; control_gap(&device.control);
     mode=QUIET; quiet_ms=ms; failing=false;
+}
+
+static void silence(uint32_t ms)
+{
+    enter_quiet(ms,afe_confirm_off(ms));
 }
 
 static bool current_qualified(uint32_t ms)
@@ -254,7 +269,8 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 
 bool device_refresh_hw(void)
 {
-    if (mode!=SAMPLING || !device.configured || !device.hw_applied || update_active()) return false;
+    if (mode!=SAMPLING || !device.configured || !device.hw_applied ||
+        ota_holding || update_active() || update_preparing()) return false;
     if (afe_read_profile(&device.config,&device.hw_profile)) return true;
     device.hw_error=4;
     silence(service_ms);
@@ -274,7 +290,7 @@ bool device_busy(void)
 
 bool device_request_shutdown(uint32_t ms)
 {
-    if (mode>=SHUTDOWN_SAVE || update_active()) return false;
+    if (mode>=SHUTDOWN_SAVE || ota_holding || update_active() || update_preparing()) return false;
     if (!command_shutdown_pending) command_shutdown_ms=ms;
     command_shutdown_pending=true;
     return true;
@@ -288,20 +304,36 @@ uint16_t device_mos_status(void)
         (device.valid?0x0010u:0u);
 }
 
-bool device_prepare_ota(void)
+OtaPrepare device_prepare_ota(void)
 {
-    if ((!ota_holding && device_busy()) || command_shutdown_pending ||
-        factory_pending() || mode!=SAMPLING || !device.valid || !device.configured) return false;
-    if (!afe_confirm_off(service_ms)) {silence(service_ms);return false;}
-    device.outputs=(Outputs){0};
-    device.sample.fet=0;
-    ota_holding=true;
-    return true;
+    if (mode>=SHUTDOWN_SAVE) return OTA_PREPARE_BLOCKED;
+    if (!ota_holding) {
+        ota_holding=true;
+        ota_safe=false;
+        command_shutdown_pending=config_holding=false;
+        /* 正常或初始化中尝试直接确认关闭；静默中不得再访问总线。 */
+        if (mode!=QUIET) {
+            bool off=afe_confirm_off(service_ms);
+            enter_quiet(service_ms,off);
+        }
+        device.outputs=(Outputs){0};
+    }
+    if (!ota_safe) {
+        /* 未核验过看门狗、也未确认关闭，不能把未知物理状态当作安全。 */
+        if (!quiet_off && !afe_watchdog_armed()) return OTA_PREPARE_BLOCKED;
+        if (!quiet_off && service_ms-quiet_ms<5000u) return OTA_PREPARE_WAIT;
+        ota_safe=true;
+        device.sample.fet=0;
+    }
+    return OTA_PREPARE_READY;
 }
 
 void device_release_ota(void)
 {
-    ota_holding=false;
+    if (!ota_holding) return;
+    ota_holding=ota_safe=false;
+    /* 关断已确认可立即重配；否则继续原静默时间，之后由主循环恢复。 */
+    if (mode==QUIET && quiet_off) begin_setup(false);
 }
 
 static void finish_powerdown(void)
@@ -314,6 +346,7 @@ static void finish_powerdown(void)
 bool device_service(uint32_t ms)
 {
     service_ms=ms;
+    if (mode<SHUTDOWN_SAVE && (ota_holding || update_active() || update_preparing())) return true;
     if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
     if (mode==SHUTDOWN) return false;
     if (mode==SHUTDOWN_SAVE) {
@@ -360,12 +393,19 @@ bool device_service(uint32_t ms)
         /* 提交可能已经生效，读回未确认时先重新扫描。 */
         store_deferred=false;
         if (!store_available(CONFIG_DATA)) load_config();
-        bool saved=device.configured || (init_storage_pending &&
+        /* 先提交不可恢复的 SOC 快照，再提交新装配。掉电时重复执行安全，旧 SOC 不会串用。 */
+        bool reset_ok=true;
+        if (assembly_rebuild_pending) {
+            SocSnapshot invalid={0};
+            reset_ok=store_open(SOC_DATA,NULL,sizeof(invalid))!=STORE_IO_ERROR &&
+                     store_append(SOC_DATA,&invalid,sizeof(invalid));
+        }
+        bool saved=device.configured || (init_storage_pending && reset_ok &&
             store_append(CONFIG_DATA,&device.config,sizeof(device.config)));
         config_retry_ms=ms;
         bls_ll_setAdvEnable(BLC_ADV_ENABLE);
         if (saved) {
-            init_storage_pending=false;
+            init_storage_pending=assembly_rebuild_pending=false;
             device.configured=true;
             if (boot_storage_pending) device.allowed=CHARGE|DISCHARGE;
             boot_storage_pending=false;
@@ -568,7 +608,7 @@ static void powerdown(uint32_t ms)
 void device_measure(uint32_t tick,uint32_t ms)
 {
     Device *d=&device;
-    if (mode>=SHUTDOWN_SAVE) return;
+    if (mode>=SHUTDOWN_SAVE || ota_holding || update_active() || update_preparing()) return;
     /* PA0 是此装配的预留 ACC，不作为关机请求。 */
     bool sampled=false;
     bool continuous=previous_good && ms-last_good_ms<=MAX_SAMPLE_GAP_MS;
@@ -668,7 +708,7 @@ void device_measure(uint32_t tick,uint32_t ms)
 
 bool device_set_allowed(uint8_t allowed,uint32_t ms)
 {
-    if (update_active() || mode>=SHUTDOWN_SAVE || allowed>(CHARGE|DISCHARGE) || (allowed && (!device.configured || factory_pending()))) return false;
+    if (ota_holding || update_active() || update_preparing() || mode>=SHUTDOWN_SAVE || allowed>(CHARGE|DISCHARGE) || (allowed && (!device.configured || factory_pending()))) return false;
     uint8_t previous=device.allowed;
     if (allowed==previous) return true;
     bool fresh=mode==SAMPLING && device.valid && ms-last_good_ms<=OUTPUT_SAMPLE_MAX_AGE_MS &&
