@@ -71,9 +71,12 @@ _attribute_ram_code_ int main(void)
             device_measure(now,ms);
         }
         if (!device_service(ms)) continue;
-        if (due) gpio_toggle(D008_RUN_LED_PIN);
-        if (!update_active() && !update_preparing()) wired_poll(ms);
+        if (!device_powering_down() && !update_active() && !update_preparing()) {
+            if (due) gpio_toggle(D008_RUN_LED_PIN);
+            wired_poll(ms);
+        }
         product_radio_poll(ms);
+        if (device_powering_down()) continue;
         bls_pm_setSuspendMask(sleep_allowed()?(SUSPEND_ADV|SUSPEND_CONN):SUSPEND_DISABLE);
         uint32_t next=wired_wakeup(phase+SAMPLE_TICKS);
         if (next!=scheduled || wake_due) {

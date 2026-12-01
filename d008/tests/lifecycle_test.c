@@ -139,6 +139,7 @@ void bls_ll_terminateConnection(unsigned reason) {(void)reason;terminate=true;}
 unsigned blc_ll_getCurrentState(void) {return connected?BLS_LINK_STATE_CONN:0;}
 void blt_sdk_main_loop(void) {}
 void wired_stop(void) {}
+void wired_init(void) {}
 bool wired_busy(void) {return false;}
 bool wired_reply_pending(void) {return false;}
 bool product_radio_reply_pending(void) {return false;}
@@ -468,27 +469,24 @@ int main(int argc,char **argv)
         device_init();
         run_for(1000);
         assert(!device.configured && !drive);
-        if (no_proof) {
-            /* 没有反馈或 WDT 证据时，保留维护入口而不假定硬件已安全关断。 */
-            assert(device_prepare_ota()==OTA_PREPARE_BLOCKED);
-            device_release_ota();
-            powered=true;
-        } else {
-            assert(device_request_shutdown(ms));
-            preparing_ota=true;
-            run_for(200);
-            assert(!power_cut && !terminate);
-            assert(device_prepare_ota()==OTA_PREPARE_READY);
-            bool saved=false;
-            assert(device_checkpoint(&saved)==SAVE_ERROR);
-            busy_ota=true;
-            preparing_ota=false;
-            unsigned reads=dvc_reads, writes=flash_writes;
-            run_for(6000);
-            assert(!power_cut && !drive && dvc_reads==reads && flash_writes==writes);
-            busy_ota=false;
-            device_release_ota();
-        }
+        assert(device_request_shutdown(ms));
+        preparing_ota=true;
+        run_for(200);
+        assert(!power_cut && !terminate);
+        /* AFE 从未应答也不阻断传输；故障标记与实际反馈不得伪造。 */
+        if (no_proof) device.sample.fet=3;
+        assert(device_prepare_ota());
+        if (no_proof) assert(device.afe_fault && !device.valid && device.sample.fet==3);
+        bool saved=false;
+        assert(device_checkpoint(&saved)==SAVE_ERROR);
+        busy_ota=true;
+        preparing_ota=false;
+        unsigned reads=dvc_reads, writes=flash_writes;
+        run_for(6000);
+        assert(!power_cut && !drive && dvc_reads==reads && flash_writes==writes);
+        busy_ota=false;
+        device_release_ota();
+        powered=true;
         deny_writes=false;
         run_for(6500);
         assert(device.configured && device.valid && drive==15);
@@ -527,10 +525,31 @@ int main(int argc,char **argv)
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
     assert(history_count()>=2 && history_at(history_count()-2,&event) && event==0x0100);
 
+    if (argc>1 && !strcmp(argv[1],"ota-shutdown-save")) {
+        connected=true;
+        assert(device_request_shutdown(ms));
+        run_for(100);
+        assert(device_powering_down() && !power_cut && !terminate && !drive);
+        preparing_ota=true;
+        run_for(300);
+        assert(!power_cut && !terminate);
+        assert(device_prepare_ota() && !device_powering_down());
+        preparing_ota=false;
+        busy_ota=true;
+        unsigned reads=dvc_reads, writes=flash_writes;
+        run_for(3000);
+        assert(!power_cut && !terminate && !drive && dvc_reads==reads && flash_writes==writes);
+        busy_ota=false;
+        device_release_ota();
+        run_for(1000);
+        assert(device.valid && drive==15 && !power_cut);
+        puts("PASS lifecycle: OTA preempts connected shutdown-save and restores wired/BMS");
+        return 0;
+    }
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
-        assert(device_prepare_ota()==OTA_PREPARE_READY);
+        assert(device_prepare_ota());
         busy_ota=true;
         samples_for(200);
         assert(!drive);
@@ -589,11 +608,13 @@ int main(int argc,char **argv)
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);
     fail_off=true;
-    assert(device_prepare_ota()==OTA_PREPARE_WAIT);
+    assert(device_prepare_ota() && device.afe_fault && !device.valid);
     unsigned quiet_reads=dvc_reads;
     fail_off=false;
+    busy_ota=true;
     run_for(5000);
-    assert(dvc_reads==quiet_reads && device_prepare_ota()==OTA_PREPARE_READY);
+    assert(dvc_reads==quiet_reads && device_prepare_ota());
+    busy_ota=false;
     device_release_ota();
     run_for(6000);
     unsigned pending=history_count();
@@ -602,7 +623,7 @@ int main(int argc,char **argv)
     unsigned writes=flash_writes;
     run_for(3000);
     assert(flash_writes==writes && store_events()==1 && pending>=2);
-    assert(device_prepare_ota()==OTA_PREPARE_READY && !drive);
+    assert(device_prepare_ota() && !drive);
     bool soc_saved=false;
     fail_verify_log=true;
     assert(device_checkpoint(&soc_saved)==SAVE_MORE);
@@ -628,7 +649,7 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<99;++i) history_note(6+i%2,ms+i);
     connected=true;
     assert(device_request_shutdown(ms));
-    run_for(100);
+    run_for(300);
     assert(!drive && !power_cut && terminate);
     connected=false;
     deny_writes=save_fails;

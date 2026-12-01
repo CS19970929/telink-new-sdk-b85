@@ -3,12 +3,12 @@
 #include <assert.h>
 #include <stdio.h>
 
-static bool shutting_down, pending_result, checkpoint_error, waiting_safe;
+static bool shutting_down, power_off, pending_result, checkpoint_error;
 static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
 Device device;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
 bool device_powering_down(void) {return shutting_down;}
-OtaPrepare device_prepare_ota(void) {++prepared;return shutting_down?OTA_PREPARE_BLOCKED:waiting_safe?OTA_PREPARE_WAIT:OTA_PREPARE_READY;}
+bool device_prepare_ota(void) {++prepared;return !power_off;}
 bool device_busy(void) {return false;}
 void device_release_ota(void) {}
 void wired_pause_frame(void) {}
@@ -115,23 +115,30 @@ int main(void)
     assert(!update_preparing() && update_active() && device.storage_fault && ota_calls==2);
     ota_result(OTA_WRITE_FLASH_ERR);
     pending_result=false;
-    shutting_down=true;
+    shutting_down=true; /* 关机保存阶段仍可升级。 */
     state=BLS_LINK_STATE_CONN;
+    checkpoint_error=true;
     ota_receive(&packet.att);
     product_radio_poll(901);
-    assert(!update_active() && ota_calls==2);
-
+    assert(update_active() && ota_calls==3);
+    ota_result(OTA_WRITE_FLASH_ERR);
     shutting_down=false;
-    waiting_safe=true;
+
+    /* 真正断电以及无效的升级区不能绕过。 */
+    power_off=true;
     ota_receive(&packet.att);
     product_radio_poll(1000);
-    assert(update_preparing() && ota_calls==2);
-    product_radio_poll(5999);
-    assert(update_preparing() && ota_calls==2);
-    waiting_safe=false;
+    assert(!update_active() && ota_calls==3);
+    power_off=false;
+    ota_program_offset=0x10000;
+    ota_receive(&packet.att);
+    product_radio_poll(1001);
+    assert(!update_preparing() && !update_active() && ota_calls==3);
+    ota_program_offset=0x20000;
     checkpoint_error=true;
-    product_radio_poll(6000);
-    assert(update_active() && ota_calls==3);
+    ota_receive(&packet.att);
+    product_radio_poll(1100);
+    assert(update_active() && ota_calls==4);
     checkpoint_error=false;
     disconnect_before_ota_finish();
     ota_result(OTA_FAIL_DUE_TO_CONNECTION_TERMINATE);
@@ -141,7 +148,7 @@ int main(void)
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
     product_radio_poll(6100);
-    assert(ota_calls==4);
+    assert(ota_calls==5);
     disconnect_before_ota_finish();
     ota_result(OTA_SUCCESS);
     assert(update_active() && !flash_locked);

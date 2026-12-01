@@ -12,7 +12,7 @@
 Device device;
 static enum { SETUP, INIT_STORAGE, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
 static bool init_storage_pending, boot_storage_pending, boot_logged, assembly_rebuild_pending;
-static bool failing, config_holding, ota_holding, quiet_off, ota_safe;
+static bool failing, config_holding, ota_holding, quiet_off, ota_from_shutdown;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
 static uint8_t sleep_tracking;
@@ -22,10 +22,11 @@ enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
 static unsigned config_attempts, soc_attempts, factory_attempts, log_attempts, shutdown_errors;
 static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS;
-static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
+static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved, shutdown_ble_closed;
 static void powerdown(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
-enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
+enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700,
+       SHUTDOWN_OTA_WINDOW_MS=250 };
 enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_MS = 500 };
 static uint32_t last_good_ms, last_current_ms;
 static bool previous_good, current_seen;
@@ -304,41 +305,53 @@ uint16_t device_mos_status(void)
         (device.valid?0x0010u:0u);
 }
 
-OtaPrepare device_prepare_ota(void)
+bool device_prepare_ota(void)
 {
-    if (mode>=SHUTDOWN_SAVE) return OTA_PREPARE_BLOCKED;
-    if (!ota_holding) {
-        ota_holding=true;
-        ota_safe=false;
-        command_shutdown_pending=config_holding=false;
-        /* 正常或初始化中尝试直接确认关闭；静默中不得再访问总线。 */
-        if (mode!=QUIET) {
-            bool off=afe_confirm_off(service_ms);
-            enter_quiet(service_ms,off);
-        }
-        device.outputs=(Outputs){0};
+    /* 只有已经执行物理关机才不可能接受升级；所有业务状态都允许维护。 */
+    if (mode==SHUTDOWN) return false;
+    if (ota_holding) return true;
+    ota_holding=true;
+    ota_from_shutdown=mode==SHUTDOWN_SAVE;
+    command_shutdown_pending=config_holding=false;
+    /* 只尽力确认关闭。静默期不访问 I2C；未知反馈仍保持无效，不伪造双关。 */
+    if (mode!=QUIET) {
+        bool off=ota_from_shutdown?shutdown_bus:afe_confirm_off(service_ms);
+        bool fault=device.afe_fault;
+        enter_quiet(service_ms,off);
+        device.afe_fault=fault || !off;
     }
-    if (!ota_safe) {
-        /* 未核验过看门狗、也未确认关闭，不能把未知物理状态当作安全。 */
-        if (!quiet_off && !afe_watchdog_armed()) return OTA_PREPARE_BLOCKED;
-        if (!quiet_off && service_ms-quiet_ms<5000u) return OTA_PREPARE_WAIT;
-        ota_safe=true;
-        device.sample.fet=0;
-    }
-    return OTA_PREPARE_READY;
+    if (quiet_off) device.sample.fet=0;
+    /* 原生保护不改动，已配置的 AFE WDT 与传输并行接管失联关断。
+       未能证实物理关断时保留故障；绝不发出开启/均衡或清保护命令。 */
+    return true;
 }
 
 void device_release_ota(void)
 {
     if (!ota_holding) return;
-    ota_holding=ota_safe=false;
+    ota_holding=false;
+    if (ota_from_shutdown) {
+        ota_from_shutdown=false;
+        wired_init();
+        if (shutdown_ble_closed) bls_ll_setAdvEnable(BLC_ADV_ENABLE);
+    }
     /* 关断已确认可立即重配；否则继续原静默时间，之后由主循环恢复。 */
     if (mode==QUIET && quiet_off) begin_setup(false);
+}
+
+static void shutdown_close_radio(void)
+{
+    if (shutdown_ble_closed) return;
+    shutdown_ble_closed=true;
+    bls_ll_setAdvEnable(BLC_ADV_DISABLE);
+    if (blc_ll_getCurrentState()==BLS_LINK_STATE_CONN)
+        bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 
 static void finish_powerdown(void)
 {
     mode=SHUTDOWN;
+    shutdown_close_radio();
     if (shutdown_bus && !afe_shutdown()) device.afe_fault=true;
     gpio_write(GPIO_PC4,0);
 }
@@ -346,11 +359,15 @@ static void finish_powerdown(void)
 bool device_service(uint32_t ms)
 {
     service_ms=ms;
-    if (mode<SHUTDOWN_SAVE && (ota_holding || update_active() || update_preparing())) return true;
-    if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
     if (mode==SHUTDOWN) return false;
+    if (ota_holding || update_active() || update_preparing()) return true;
+    if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
     if (mode==SHUTDOWN_SAVE) {
         uint32_t elapsed=ms-shutdown_ms;
+        /* 已连接时留一个有限维护窗口；未收到 START 仍按原期限物理关机。 */
+        if (!shutdown_ble_closed && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN &&
+            elapsed<SHUTDOWN_OTA_WINDOW_MS) return true;
+        shutdown_close_radio();
         if (elapsed>=SHUTDOWN_SAVE_MS-SHUTDOWN_FLASH_MARGIN_MS) {
             device.storage_fault=true;
             finish_powerdown();
@@ -365,7 +382,7 @@ bool device_service(uint32_t ms)
                 else shutdown_attempt_ms=result==SAVE_MORE?ms-SHUTDOWN_RETRY_MS:ms;
             }
         }
-        return false;
+        return mode!=SHUTDOWN;
     }
     if (command_shutdown_pending) {
         /* 先让 Modbus 应答离开传输队列，按旧合同最多等 500 ms。 */
@@ -588,6 +605,7 @@ static void powerdown(uint32_t ms)
     if (!shutdown_bus) device.afe_fault=true;
     shutdown_soc_saved=false;
     shutdown_errors=0;
+    shutdown_ble_closed=false;
     ota_holding=false;
     shutdown_ms=ms;
     shutdown_attempt_ms=ms-SHUTDOWN_RETRY_MS;
@@ -600,9 +618,8 @@ static void powerdown(uint32_t ms)
     if (device.configured && !factory_pending()) history_note(2,ms);
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     bls_pm_setAppWakeupLowPower(0,0);
-    bls_ll_setAdvEnable(BLC_ADV_DISABLE);
-    if (blc_ll_getCurrentState()==BLS_LINK_STATE_CONN)
-        bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
+    /* 未连接不额外延时，已连接的 OTA 可在关机保存阶段抢占。 */
+    if (blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) shutdown_close_radio();
 }
 
 void device_measure(uint32_t tick,uint32_t ms)

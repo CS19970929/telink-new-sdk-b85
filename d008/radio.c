@@ -16,8 +16,9 @@ uint8_t device_address[6];
 enum { D008_ATT_MTU=65 };
 static uint16_t lock_command, normal_interval, normal_latency, normal_timeout;
 static bool ble_updating, protection_ready;
-enum { OTA_IDLE, OTA_START_QUEUED, OTA_WAIT_SAFE, OTA_SAVING } ota_stage;
-enum { OTA_SAFE_MS=6000, OTA_PREPARE_MS=400, OTA_SAVE_RETRY_MS=5 };
+enum { OTA_IDLE, OTA_START_QUEUED, OTA_SAVING } ota_stage;
+/* Classic START 等待约 500 ms；留出关断通信及 BLE 调度余量。 */
+enum { OTA_PREPARE_MS=200, OTA_SAVE_RETRY_MS=5 };
 static bool ota_soc_saved;
 static uint32_t ota_prepare_ms, ota_attempt_ms;
 static union {
@@ -82,7 +83,7 @@ static int receive(void *packet)
 static int ota_receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (device_powering_down() || !update_layout() || p->l2capLen<5) return 0;
+    if (!update_layout() || p->l2capLen<5) return 0;
     const u8 *v=(const u8 *)&p->value;
     unsigned cmd=v[0]|((unsigned)v[1]<<8);
     if (cmd==CMD_OTA_START || cmd==CMD_OTA_START_EXT) {
@@ -150,16 +151,10 @@ static void ota_checkpoint_poll(uint32_t ms)
     }
     if (ota_stage==OTA_START_QUEUED) {
         wired_pause_frame();
-        ota_stage=OTA_WAIT_SAFE;
-        ota_prepare_ms=ms;
-    }
-    if (ota_stage==OTA_WAIT_SAFE) {
-        OtaPrepare ready=device_prepare_ota();
-        if (ready==OTA_PREPARE_BLOCKED || ms-ota_prepare_ms>=OTA_SAFE_MS) {
+        if (!device_prepare_ota()) {
             ota_prepare_failed(OTA_FLOW_ERR);
             return;
         }
-        if (ready==OTA_PREPARE_WAIT) return;
         ota_stage=OTA_SAVING;
         ota_soc_saved=false;
         ota_prepare_ms=ms;
@@ -240,7 +235,7 @@ bool product_radio_reply_pending(void)
 void product_radio_poll(uint32_t ms)
 {
     ota_checkpoint_poll(ms);
-    if (ble_updating || update_preparing()) return;
+    if (ble_updating || update_preparing() || device_powering_down()) return;
     if (request_size) {
         unsigned size=rtu_channel(&session,request,request_size,response,ms);
         if (size==RTU_PENDING) return;

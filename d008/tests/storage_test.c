@@ -99,6 +99,19 @@ static void wear(Domain domain, unsigned sector, unsigned slots, unsigned saves)
 static void independent_initialization(void)
 {
     Config defaults, readback, wrong;
+    Config bounds;
+    for (unsigned chemistry=0;chemistry<2;++chemistry) {
+        for (unsigned cells=4;cells<=(chemistry?23u:24u);++cells) {
+            config_defaults(&bounds,cells,chemistry!=0);
+            assert(config_valid(&bounds));
+            assert(bounds.sw[PACK_OV].trip==cells*bounds.sw[OV].trip/10);
+            assert(bounds.sw[PACK_UV].trip==cells*bounds.sw[UV].trip/10);
+        }
+        config_defaults(&bounds,3,chemistry!=0);
+        assert(!config_valid(&bounds));
+        config_defaults(&bounds,chemistry?24:25,chemistry!=0);
+        assert(!config_valid(&bounds));
+    }
     config_defaults(&defaults,16,false);
     wrong=defaults; wrong.cells=20;
     uint32_t soc=123;
