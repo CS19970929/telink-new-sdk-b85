@@ -7,8 +7,8 @@ typedef struct {
     uint16_t latched, alarm[2], pending[3];
     uint32_t since[LIMIT_COUNT][3], load_since, voltage_since[2];
     uint8_t hw_faults, voltage_recovering;
-    bool load_seen, balance_hot;
-    uint32_t balance;
+    bool load_seen, balance_hot, balance_even;
+    uint32_t balance_phase_ms, balance_held; /* 两组上次实际选中的通道，用于压差回差。 */
 } Control;
 typedef struct {
     uint8_t drive, ack, reverse_modes;

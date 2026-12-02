@@ -2,6 +2,7 @@
 
 #define BIT_OF(i) (1u << (i))
 enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
+enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4 };
 
 void control_gap(Control *p)
 {
@@ -9,7 +10,7 @@ void control_gap(Control *p)
     p->alarm[0]=p->alarm[1]=0;
     p->load_seen=false;
     p->voltage_recovering=0;
-    p->balance = 0;
+    p->balance_held = 0;
 }
 
 void control_acknowledged(Control *p, uint8_t ack, uint8_t alarms)
@@ -135,24 +136,37 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         out.reverse_modes = ((cm && !chg) ? 0x03u : 0u) | ((dm && !dsg) ? 0x0cu : 0u);
     }
 
+    /* 按运行时间固定轮换，不因某组无候选或短暂采样中断重新从奇数组开始。 */
+    uint32_t elapsed = ms-p->balance_phase_ms;
+    if (elapsed >= BALANCE_PHASE_MS) {
+        uint32_t periods = elapsed/BALANCE_PHASE_MS;
+        p->balance_phase_ms += periods*BALANCE_PHASE_MS;
+        if (periods & 1u) p->balance_even = !p->balance_even;
+    }
     if (hot >= 1000 || s->temp_x10[NTC_MOS] >= 1000) p->balance_hot = true;
     if (hot <= 900 && s->temp_x10[NTC_MOS] <= 900) p->balance_hot = false;
     if (c->balance_on && s->ma<0 && chg && !common && !p->balance_hot) {
-        /* 每次选最高的四个合格通道，已开启的通道允许压差回差。 */
-        for (unsigned slot = 0; slot < 4; ++slot) {
+        uint32_t candidates = 0;
+        const uint32_t group = p->balance_even ? 0xaaaaaaul : 0x555555ul;
+        for (unsigned i = 0; i < c->cells; ++i) {
+            uint32_t bit = 1ul << i;
+            unsigned delta = s->mv[i]-s->min_mv;
+            bool qualified = p->balance_held & bit ? delta > c->balance_stop_mv : delta >= c->balance_start_mv;
+            if (qualified && s->mv[i] >= c->balance_mv) candidates |= bit;
+        }
+        /* 当前组只选最高的四串；另一组保留尚未跌破停止门限的回差状态。 */
+        for (unsigned slot = 0; slot < BALANCE_MAX_CELLS; ++slot) {
             unsigned best = c->cells;
-            for (unsigned i = 0; i < c->cells; ++i) {
+            for (unsigned i = p->balance_even ? 1u : 0u; i < c->cells; i += 2) {
                 uint32_t bit = 1ul << i;
-                unsigned delta = s->mv[i]-s->min_mv;
-                bool qualified = p->balance & bit ? delta > c->balance_stop_mv : delta >= c->balance_start_mv;
-                if (!(out.balance & bit) && qualified && s->mv[i] >= c->balance_mv &&
+                if ((candidates & bit) && !(out.balance & bit) &&
                     (best == c->cells || s->mv[i] > s->mv[best])) best = i;
             }
             if (best == c->cells) break;
             out.balance |= 1ul << best;
         }
-    }
-    p->balance = out.balance;
+        p->balance_held = (p->balance_held & candidates & ~group) | out.balance;
+    } else p->balance_held = 0;
     return out;
 }
 

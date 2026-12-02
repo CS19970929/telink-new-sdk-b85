@@ -155,6 +155,93 @@ static void short_circuit_recovery(const Config *c)
     }
 }
 
+static void balance_stats(Sample *s, unsigned cells)
+{
+    s->min_mv=UINT16_MAX; s->max_mv=0; s->sum_mv=0;
+    for (unsigned i=0;i<cells;++i) {
+        if (s->mv[i]<s->min_mv) s->min_mv=s->mv[i];
+        if (s->mv[i]>s->max_mv) s->max_mv=s->mv[i];
+        s->sum_mv+=s->mv[i];
+    }
+}
+
+static void balance_rotation(const Config *c)
+{
+    Sample s=healthy_sample();
+    for (unsigned i=0;i<16;++i) s.mv[i]=3400;
+    const uint16_t high[]={3495,3460,3490,3461,3485,3462,3480,3463,3475,3464};
+    for (unsigned i=0;i<10;++i) s.mv[i]=high[i];
+    balance_stats(&s,16);
+    s.ma=s.calibrated_ma=-200;
+    Control p={0};
+    /* 即使全局最高电压均在奇数组，偶数组仍得到完整的 5 s 窗口。 */
+    for (uint32_t ms=0;ms<20000;ms+=200) {
+        uint32_t expected=(ms/5000)&1u ? 0x2a8u : 0x55u;
+        Outputs out=control_sample(&p,c,&s,ms,3,true,false);
+        assert(out.balance==expected && !(out.balance & (out.balance<<1)));
+        assert(out.drive==15);
+    }
+
+    /* 保留跨组回差；达到停止压差则清除，必须重新达到开启压差。 */
+    p=(Control){0};
+    for (unsigned i=0;i<16;++i) s.mv[i]=3400;
+    s.mv[0]=s.mv[1]=3450; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,0,3,true,false).balance==1);
+    assert(control_sample(&p,c,&s,4999,3,true,false).balance==1);
+    assert(control_sample(&p,c,&s,5000,3,true,false).balance==2);
+    s.mv[0]=3431; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,10000,3,true,false).balance==1);
+    s.mv[0]=3430; balance_stats(&s,16);
+    assert(!control_sample(&p,c,&s,10200,3,true,false).balance);
+    s.mv[0]=3431; balance_stats(&s,16);
+    assert(!control_sample(&p,c,&s,10400,3,true,false).balance);
+    s.mv[1]=3431; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,15000,3,true,false).balance==2);
+    s.ma=s.calibrated_ma=0;
+    assert(!control_sample(&p,c,&s,15200,3,true,false).balance);
+    s.ma=s.calibrated_ma=-200;
+    assert(!control_sample(&p,c,&s,15400,3,true,false).balance);
+    s.mv[1]=3450; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,15600,3,true,false).balance==2);
+
+    /* 采样中断不重置轮换时序；停止条件优先于均衡。 */
+    p=(Control){0};
+    s.mv[0]=3450; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,0,3,true,false).balance==1);
+    control_gap(&p);
+    assert(control_sample(&p,c,&s,5000,3,true,false).balance==2);
+    s.temp_x10[NTC_MOS]=1000;
+    assert(!control_sample(&p,c,&s,5200,3,true,false).balance);
+    s.temp_x10[NTC_MOS]=901;
+    assert(!control_sample(&p,c,&s,5400,3,true,false).balance);
+    s.temp_x10[NTC_MOS]=900;
+    assert(control_sample(&p,c,&s,5600,3,true,false).balance==2);
+    assert(!control_sample(&p,c,&s,5800,DISCHARGE,true,false).balance);
+    Config disabled=*c; disabled.balance_on=0;
+    assert(!control_sample(&p,&disabled,&s,6000,3,true,false).balance);
+
+    /* 单组没有候选时仍正常切换；毫秒计数回绕不破坏 5 s 窗口。 */
+    p=(Control){0};
+    s.mv[0]=3400; balance_stats(&s,16);
+    assert(!control_sample(&p,c,&s,0,3,true,false).balance);
+    assert(control_sample(&p,c,&s,5000,3,true,false).balance==2);
+    p=(Control){.balance_phase_ms=UINT32_MAX-1999u};
+    s.mv[0]=3450; balance_stats(&s,16);
+    assert(control_sample(&p,c,&s,2999,3,true,false).balance==1);
+    assert(control_sample(&p,c,&s,3000,3,true,false).balance==2);
+
+    /* 23S/24S 的最高有效串位，不得选中未装串位。 */
+    for (unsigned cells=23;cells<=24;++cells) {
+        Config large; config_defaults(&large,cells,false);
+        s=healthy_sample(); p=(Control){0};
+        for (unsigned i=0;i<24;++i) s.mv[i]=3400;
+        s.mv[22]=3450; s.mv[23]=3460; balance_stats(&s,cells);
+        s.ma=s.calibrated_ma=-200;
+        assert(control_sample(&p,&large,&s,0,3,true,false).balance==(1ul<<22));
+        assert(control_sample(&p,&large,&s,5000,3,true,false).balance==(cells==24 ? 1ul<<23 : 0));
+    }
+}
+
 int main(void)
 {
     Config config;
@@ -172,6 +259,7 @@ int main(void)
     control_soc(&low,&config,21,1200);
     control_soc(&low,&config,21,2200);
     assert(!low.alarm[0] && !low.alarm[1] && !low.latched);
+    balance_rotation(&config);
     software_protection(&config);
     short_circuit_recovery(&config);
     Control balance={0};
@@ -192,6 +280,6 @@ int main(void)
     assert(control_sample(&hw,&config,&healthy,1200,3,true,false).ack==(CUV|COV));
     control_acknowledged(&hw,CUV|COV,CUV);
     assert((control_third(&hw)&0x33)==0x32);
-    puts("PASS protection: normal drive, explicit off, reverse expiry, OV and SCD readback");
+    puts("PASS protection and balance: normal drive, explicit off, reverse expiry, OV/SCD readback, 5 s odd/even rotation");
     return 0;
 }
