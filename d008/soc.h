@@ -11,14 +11,14 @@ typedef struct {
     uint32_t soc_id, cycle_id;
     uint16_t capacity_dah;
     uint8_t percent, endpoint;
-    uint32_t factory_id;
+    uint32_t reserved; /* SOC V3 末尾保留位，原出厂回执已退役。 */
 } SocSnapshot;
 
 typedef struct {
     Meter meter;
     SocState state;
     uint64_t discharged_uas;
-    uint32_t soc_id, cycle_id, factory_id, discharge_remainder;
+    uint32_t soc_id, cycle_id, discharge_remainder;
     bool initialized, trip_known;
     uint8_t endpoint, pending_endpoint, direction, previous_trips;
     uint32_t direction_ms, edge_ms, display_ms;

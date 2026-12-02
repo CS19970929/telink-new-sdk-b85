@@ -55,6 +55,14 @@ int main(void)
     RtuSession maintenance={.token=1};
     const uint8_t obsolete_clear[]={0,9};
     assert(register_write(&maintenance,0x2e10,1,obsolete_clear,0)==3);
+    const uint8_t obsolete_factory[]={0xfa,0xc7};
+    assert(register_write(&maintenance,0x2e10,1,obsolete_factory,0)==3);
+    device.config.reserved=1;
+    assert(register_read(&session,0x2e11,&value) && value==0xd800);
+    device.storage_fault=true;
+    assert(register_read(&session,0x2e11,&value) && value==0xd802);
+    device.storage_fault=false;
+    device.config.reserved=0;
     assert(register_read(&session,0x2100,&value) && value==3500);
     assert(register_read(&session,0x2101,&value) && value==3600);
     assert(register_read(&session,0x2102,&value) && value==3650);

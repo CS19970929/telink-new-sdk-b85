@@ -36,7 +36,7 @@ typedef struct {
     int32_t offset_ma, gain_ppm;
     uint8_t sn[32];
     uint32_t update_id[CONFIG_UPDATE_COUNT];
-    uint32_t factory_generation;
+    uint32_t reserved; /* CONFIG V4 末尾保留位，原出厂代号已退役。 */
 } Config;
 
 enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };

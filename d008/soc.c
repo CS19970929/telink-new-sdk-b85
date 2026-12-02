@@ -7,12 +7,12 @@ static int64_t capacity(const Config *c)
 }
 
 enum { SOC_FULL=1, SOC_EMPTY=2, ENDPOINT_MS=1000, RECENT_DIRECTION_MS=2000, DISPLAY_STEP_MS=1000 };
-typedef char SocLayout[(sizeof(SocSnapshot)==32 && offsetof(SocSnapshot,endpoint)==27) ? 1 : -1];
+typedef char SocLayout[(sizeof(SocSnapshot)==32 && offsetof(SocSnapshot,endpoint)==27 && offsetof(SocSnapshot,reserved)==28) ? 1 : -1];
 
 SocSnapshot soc_snapshot(const Soc *p,const Config *c)
 {
     return (SocSnapshot){p->state.remaining_uas,p->discharged_uas,p->soc_id,p->cycle_id,
-                         c->capacity_dah,p->state.percent,p->endpoint,p->factory_id};
+                         c->capacity_dah,p->state.percent,p->endpoint,0};
 }
 
 void soc_resize(Soc *p,unsigned previous,unsigned next)
@@ -33,7 +33,7 @@ bool soc_restore(Soc *p,const Config *c,const SocSnapshot *s)
     p->state.percent=s->percent;
     p->endpoint=s->endpoint;
     p->discharged_uas=s->discharged_uas;
-    p->soc_id=s->soc_id; p->cycle_id=s->cycle_id; p->factory_id=s->factory_id;
+    p->soc_id=s->soc_id; p->cycle_id=s->cycle_id;
     soc_resize(p,s->capacity_dah,c->capacity_dah);
     return true;
 }

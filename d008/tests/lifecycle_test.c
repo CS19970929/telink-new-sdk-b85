@@ -124,7 +124,7 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
 {
     if (!powered) return false;
     if (reg==0x51) {
-        if (value) assert(device.configured && !(device.config.factory_generation&1u) && !busy_ota);
+        if (value) assert(device.configured && !busy_ota);
         drive=value;
         if (value && fail_drive_once) {fail_drive_once=false;return false;}
     }
@@ -168,19 +168,19 @@ static void seed_flash(bool restart)
     Config c;
     config_defaults(&c,16,false);
     Soc s={0};
-    soc_manual(&s,&c,restart?50:70,0);
+    soc_manual(&s,&c,70,0);
+    soc_set_cycles(&s,&c,5);
     if (restart) {
-        c.factory_generation=1;
-        s.factory_id=1;
+        /* 旧固件已提交奇数代 CONFIG，但 SOC 尚未被重置。 */
+        c.reserved=1;
         assert(store_open_config(&device.config)==STORE_BLANK);
         assert(store_append(CONFIG_DATA,&c,sizeof(c)));
         powered=true;
     } else {
         memset(flash,0x51,8192);
-        soc_set_cycles(&s,&c,5);
-        s.factory_id=9;
     }
     SocSnapshot saved=soc_snapshot(&s,&c);
+    saved.reserved=9; /* 模拟旧 SOC V3 的出厂回执。 */
     assert(store_open(SOC_DATA,0,sizeof(saved))==STORE_BLANK && store_append(SOC_DATA,&saved,sizeof(saved)));
     assert(store_open_log()==STORE_BLANK);
     assert(store_log_append(0x55ab));
@@ -545,21 +545,31 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true);return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-preserve")) {defaults_test(false);return 0;}
-    bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
+    bool restart=argc>1 && !strcmp(argv[1],"legacy-factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
     if (restart) blackout_log=true;
+    unsigned writes_before_boot=flash_writes;
     device_init();
     if (restart) {
-        /* LOG 不可读时，CONFIG/SOC 恢复出厂事务仍应完成。 */
+        /* 旧奇数代不再触发出厂续做；LOG 不可读也不影响正常仲裁。 */
         run_for(6000);
-        assert(device.config.factory_generation==2 && drive==15 && device.valid);
-        assert(device.soc.factory_id==1 && device.storage_fault);
+        assert(device.config.reserved==0 && drive==15 && device.valid);
+        assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
+        assert(device.storage_fault && flash_writes==writes_before_boot);
+        Config stored;
+        assert(store_open_config(&stored)==STORE_VALID && stored.reserved==1);
+        SocSnapshot saved;
+        assert(store_open(SOC_DATA,&saved,sizeof(saved))==STORE_VALID && saved.reserved==9);
+        assert(soc_snapshot(&device.soc,&device.config).reserved==0);
+        uint16_t status;
+        RtuSession session={0};
+        assert(register_read(&session,0x2e11,&status) && status==0xd802);
         blackout_log=false;
         uint16_t event=0;
         assert(store_open_log()==STORE_VALID && store_events()==1);
         assert(store_event_at(0,&event) && event==0x55ab);
-        puts("PASS lifecycle: restart resumes factory despite unavailable LOG");
+        puts("PASS lifecycle: old factory marker ignored; SOC, cycles and log preserved");
         return 0;
     }
     run_for(1000);
@@ -608,17 +618,32 @@ int main(int argc,char **argv)
         return 0;
     }
 
-    if (argc>1 && !strcmp(argv[1],"factory-generation")) {
-        unsigned before=history_count();
-        assert(device_restore(9,ms)==WRITE_FAILED); /* 旧日志清除命令已退役。 */
-        assert(device_restore(RESET_FACTORY,ms)==WRITE_DONE);
-        assert(device.config.factory_generation==11 && !drive);
+    if (argc>1 && !strcmp(argv[1],"retired-factory-command")) {
+        unsigned before=history_count(), writes=flash_writes;
+        Config original=device.config;
+        RtuSession session={.token=1,.opened_ms=ms};
+        uint8_t command[]={1,6,0x2e,0x10,0xfa,0xc7,0,0}, response[256];
+        assert(exchange(&session,command,sizeof(command),response)==5);
+        assert(response[1]==0x86 && response[2]==3);
+        assert(device_restore(9,ms)==WRITE_FAILED);
+        assert(device_restore(0xfac7,ms)==WRITE_FAILED);
+        assert(!memcmp(&original,&device.config,sizeof(original)));
         run_for(1000);
-        assert(device.config.factory_generation==12 && drive==15);
-        assert(device.soc.factory_id==11 && soc_cycles(&device.soc,&device.config)==0);
-        assert(history_count()>=before && store_events()==1);
+        assert(drive==15 && device.valid && flash_writes==writes);
+        assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
+        assert(history_count()==before && store_events()==1);
         assert(store_event_at(0,&event) && event==0x55ab);
-        puts("PASS lifecycle: factory reset preserves RAM and Flash logs");
+
+        /* 独立软件保护参数恢复仍有效，不修改 SOC 或日志。 */
+        Config modified=device.config;
+        modified.sw[OV].alarm2=3590;
+        assert(device_set_config(&modified)==WRITE_DONE);
+        assert(device.config.sw[OV].alarm2==3590);
+        assert(device_restore(RESET_SW,ms)==WRITE_DONE);
+        assert(device.config.sw[OV].alarm2==3600 && drive==15);
+        assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
+        assert(history_count()==before && store_events()==1);
+        puts("PASS lifecycle: retired factory command rejected, group restore retained");
         return 0;
     }
 

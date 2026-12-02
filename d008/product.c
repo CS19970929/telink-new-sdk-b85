@@ -138,4 +138,4 @@ bool config_apply_updates(Config *c)
 }
 
 /* 结构体直接编码，主机和 TC32 使用同一显式布局。 */
-typedef char ConfigLayout[(sizeof(Config)==280 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==232) ? 1 : -1];
+typedef char ConfigLayout[(sizeof(Config)==280 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==232 && offsetof(Config,reserved)==276) ? 1 : -1];
