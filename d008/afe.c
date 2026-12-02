@@ -16,11 +16,13 @@ static uint8_t setup_index, seen, progress, drive_cache;
 static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
+#if D008_ENABLE_ZERO_CALIBRATION
 static bool zero_checked;
 static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
 static uint32_t zero_started_ms, zero_poll_ms;
 static int32_t zero_first_ma;
 enum { ZERO_TIMEOUT_MS=1500, ZERO_POLL_MS=20, ZERO_MAX_MA=1500, ZERO_SPREAD_MA=200 };
+#endif
 static const uint32_t ntc_ohms[] = {
     248277, 182221, 135452, 101898, 77523, 59606, 46290, 36290, 28704, 22897, 18410, 14916,
     12171, 10000, 8269, 6881, 5759, 4847, 4101, 3488, 2981, 2559, 2207, 1912,
@@ -88,6 +90,7 @@ static int32_t calibrated_current(const Config *c,int32_t raw_ma)
     return (int32_t)(((int64_t)(raw_ma-c->offset_ma)*c->gain_ppm)/1000000);
 }
 
+#if D008_ENABLE_ZERO_CALIBRATION
 static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 {
     uint8_t data[7], ctrl, status;
@@ -132,14 +135,19 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
     }
     return AFE_WAIT;
 }
+#endif
 
 void afe_begin(const Config *config,bool recalibrate)
 {
     setup = config; setup_index = 0; seen = progress = 0;
     startup = (DvcStartup){0};
     activity_started = outputs_known = false;
+#if D008_ENABLE_ZERO_CALIBRATION
     zero_stage=ZERO_IDLE;
     if (recalibrate) zero_checked=false;
+#else
+    (void)recalibrate;
+#endif
 }
 
 static bool prepare_startup_scd(void)
@@ -195,15 +203,21 @@ AfeResult afe_setup_step(uint32_t ms)
         ++setup_index;
         return AFE_WAIT;
     }
+#if D008_ENABLE_ZERO_CALIBRATION
     if (!zero_checked) {
         AfeResult result=calibrate_zero(c,ms);
         if (result!=AFE_OK) return result;
     }
+#else
+    (void)ms;
+#endif
     uint8_t fet, trim, status;
     if (!dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) || !dvc_read(0x7e,&trim,1) ||
         !dvc_read(0x01,&status,1)) return AFE_ERROR;
     rpu = 6800u + trim*25u;
+#if D008_ENABLE_ZERO_CALIBRATION
     zero_checked=true;
+#endif
     /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
     drive_cache = 0; balance_cache = 0; outputs_known = true;
     return AFE_OK;

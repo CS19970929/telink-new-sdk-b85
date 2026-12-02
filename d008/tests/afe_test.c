@@ -90,7 +90,7 @@ bool dvc_set(uint8_t reg, uint8_t value, uint8_t mask)
         } else if (scd_on_enable) alarm|=SCD;
     }
     if (reg==0x63) assert(value==0x20 && mask==0xff);
-    if (reg==0x55) cadc_ctrl=value;
+    if (reg==0x55) {assert(!(value&1u)); cadc_ctrl=value;}
     if (reg==0x77) watchdog=value;
     if (reg==0x74) {assert(mask==0xff); gp123_mode=value;}
     if (reg==0x6d) {assert(mask==0x3f && !(value&4)); measure_mode=value;}
@@ -136,6 +136,7 @@ static void charger_wake(const Config *config)
     assert(afe_sample(config,400,&sample)==AFE_OK);
     assert(sample.current_fresh && sample.calibrated_ma==-3000 && (sample.alarms&SCD));
 
+#if D008_ENABLE_ZERO_CALIBRATION
     /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
     status=0x50;
     unsigned initial_reads=status_reads;
@@ -144,6 +145,7 @@ static void charger_wake(const Config *config)
     assert(status_reads==initial_reads+1);
     status=0x80;
     assert(setup_step()==AFE_OK && camz_writes==previous_camz);
+#endif
 
     failed_block=0x01;
     afe_begin(config,true);
@@ -152,6 +154,7 @@ static void charger_wake(const Config *config)
     test_cc2=0;
 }
 
+#if D008_ENABLE_ZERO_CALIBRATION
 static void post_camz_deadline(const Config *config,bool stalled)
 {
     status=0x50;
@@ -183,6 +186,7 @@ static void post_camz_deadline(const Config *config,bool stalled)
     assert(camz_writes==initial_camz+1);
     camz_stuck=false;
 }
+#endif
 
 int main(void)
 {
@@ -202,7 +206,7 @@ int main(void)
     assert(setup_step()==AFE_WAIT && !afe_setup_safe() && alarm==COV && scd_disables==1);
     assert(setup_step()==AFE_WAIT && !afe_setup_safe());
     assert(setup_step()==AFE_WAIT && afe_setup_safe());
-    assert(complete_setup()==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x2a);
+    assert(complete_setup()==AFE_OK && camz_writes==D008_ENABLE_ZERO_CALIBRATION && gp123_mode==0x09 && measure_mode==0x2a);
     assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
     const uint8_t wake_settings[]={0x51,0x62,0x63,0x62};
     assert(!memcmp(first_settings,wake_settings,sizeof(wake_settings)) && alarm_writes==0);
@@ -221,7 +225,7 @@ int main(void)
     settings_written=0;
     alarm=SCD;
     afe_begin(&config,false);
-    assert(complete_setup()==AFE_OK && camz_writes==1 && sc_setting==0x45);
+    assert(complete_setup()==AFE_OK && camz_writes==D008_ENABLE_ZERO_CALIBRATION && sc_setting==0x45);
     const uint8_t profile_settings[]={0x51,0x63,0x62};
     assert(!memcmp(first_settings,profile_settings,sizeof(profile_settings)));
     assert(alarm==SCD && scd_disables==1 && alarm_writes==0);
@@ -292,6 +296,7 @@ int main(void)
     watchdog=0xc0;
     assert(afe_sample(&config,4150,&s)==AFE_UNSAFE);
     charger_wake(&config);
+#if D008_ENABLE_ZERO_CALIBRATION
     status=0x50;
     test_cc2=2400;
     afe_begin(&config,true);
@@ -307,6 +312,25 @@ int main(void)
     assert(result==AFE_ERROR && camz_writes==2);
     post_camz_deadline(&config,false);
     post_camz_deadline(&config,true);
+#else
+    /* 不校零时无需等待校零用 CC2，也不受非零电流及 CAMZ 超时影响。 */
+    status=0;
+    test_cc2=2400;
+    camz_stuck=true;
+    config.offset_ma=500; config.gain_ppm=1020000;
+    afe_begin(&config,true);
+    assert(complete_setup()==AFE_OK && camz_writes==0 && !(cadc_ctrl&1u));
+    assert(afe_sample(&config,0,&s)==AFE_WAIT);
+    status=0x40;
+    assert(afe_sample(&config,200,&s)==AFE_WAIT);
+    status=0x10;
+    assert(afe_sample(&config,400,&s)==AFE_OK);
+    assert(s.raw_ma==3000 && s.calibrated_ma==2550 && s.ma==2550);
+    assert(camz_writes==0);
+    camz_stuck=false;
+    config.offset_ma=0; config.gain_ppm=1000000;
+    test_cc2=0;
+#endif
 
     uint8_t remaining=0;
     alarm=0x41;
@@ -315,6 +339,7 @@ int main(void)
     assert(afe_ack(1,&remaining) && remaining==0x40);
     alarm_read_ok=false;
     assert(!afe_ack(1,&remaining));
-    puts("PASS AFE: charger wake, CAMZ, reset SCD cleanup, FET feedback, ADC freshness and W0C");
+    printf("PASS AFE: zero calibration=%d, charger wake, reset SCD cleanup, FET feedback, ADC freshness and W0C\n",
+           D008_ENABLE_ZERO_CALIBRATION);
     return 0;
 }
