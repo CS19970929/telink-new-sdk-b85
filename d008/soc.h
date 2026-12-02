@@ -10,7 +10,7 @@ typedef struct {
     uint32_t soc_id, cycle_id;
     uint16_t capacity_dah;
     uint8_t percent, endpoint;
-    uint32_t factory_id;
+    uint32_t factory_id; /* 旧格式保留字。 */
 } SocSnapshot;
 
 typedef struct {

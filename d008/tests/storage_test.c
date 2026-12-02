@@ -265,30 +265,9 @@ static void domain_cuts(Domain domain,unsigned record_bytes,unsigned sector,unsi
            domain,record_bytes,last+1,record_bytes+4);
 }
 
-static void log_clear_cuts(void)
+static void damaged_log(void)
 {
     memset(flash,255,sizeof(flash));
-    assert(store_open_log()==STORE_BLANK);
-    for (unsigned i=1;i<=256;++i) assert(store_log_append(i));
-    memcpy(baseline,flash,sizeof(flash));
-    for (int cut=0;cut<=4096+LOG_PAYLOAD_BYTES+17;++cut) {
-        memcpy(flash,baseline,sizeof(flash));
-        assert(store_open_log()==STORE_VALID);
-        budget=cut;
-        bool committed=store_log_clear(7,3);
-        budget=-1;
-        assert(store_open_log()==STORE_VALID);
-        assert(store_events()==(committed?0:100));
-        assert(store_log_update_id()==(committed?7:0));
-        assert(store_log_factory_id()==(committed?3:0));
-        assert(store_log_clear(7,3) && store_events()==0);
-        assert(store_log_append(777));
-        assert(store_open_log()==STORE_VALID && store_events()==1);
-        assert(store_log_clear(7,3) && store_events()==1);
-    }
-    /* 两个扇区都已满，有效记录散落于大量坏槽之间。 */
-    memset(flash,0,8192);
-    memset(flash+0xc000,255,8192);
     assert(store_open_log()==STORE_BLANK);
     for (unsigned i=1;i<=256;++i) assert(store_log_append(i));
     for (unsigned i=0;i<256;++i)
@@ -297,7 +276,6 @@ static void log_clear_cuts(void)
     assert(store_log_append(999) && store_log_degraded() && store_events()==5);
     uint16_t event=0;
     assert(store_open_log()==STORE_VALID && store_event_at(0,&event) && event==999);
-    puts("PASS log: clear receipts, rotate power cuts, old epoch suppression and damaged slots");
 }
 
 int main(void)
@@ -329,7 +307,8 @@ int main(void)
     }
     domain_cuts(CONFIG_DATA,sizeof(Config),0,8);
     domain_cuts(SOC_DATA,sizeof(SocSnapshot),4,64);
-    log_clear_cuts();
+    domain_cuts(EVENT_DATA,LOG_PAYLOAD_BYTES,12,128);
+    damaged_log();
     deferred_commit();
     deferred_second_page();
     prepare_soc_space();

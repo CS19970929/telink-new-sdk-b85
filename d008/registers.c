@@ -224,7 +224,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     case 0x2e04: v=session->sequence; break;
     case 0x2e06: v=session->sn_generation; break;
     case 0x2e07: v=1; break;
-    case 0x2e11: v=0xd800 | (c->factory_generation&1u) | (device.storage_fault?2u:0u); break;
+    case 0x2e11: v=0xd800 | (device.storage_fault?2u:0u); break;
     case 0x2e18: v=c->full_mv; break;
     case 0x2e19: v=c->empty_mv; break;
     /* 旧客户端批量读的保留字。 */
@@ -270,7 +270,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     if (r==0x2500 && n==35) return s->token?hw_write(p):2;
     if (r==0x2e10) {
         if (n!=1 || !s->token) return 2;
-        if ((v<RESET_SW || v>RESET_LOG) && v!=RESET_FACTORY) return 3;
+        if (v<RESET_SW || v>=RESET_LOG) return 3; /* 清日志及跨区恢复出厂已取消。 */
         return write_status(device_restore(v,ms));
     }
     if (r==0x2319) {

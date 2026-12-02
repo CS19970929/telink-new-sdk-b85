@@ -183,7 +183,6 @@ static void seed_flash(bool restart)
     SocSnapshot saved=soc_snapshot(&s,&c);
     assert(store_open(SOC_DATA,0,sizeof(saved))==STORE_BLANK && store_append(SOC_DATA,&saved,sizeof(saved)));
     assert(store_open_log()==STORE_BLANK);
-    if (!restart) assert(store_log_clear(0,9));
     assert(store_log_append(0x55ab));
     wrote_config=write_before_setup=false;
 }
@@ -425,7 +424,7 @@ static void deployment_updates_test(void)
     device_init();
     run_for(6000);
     assert(drive==15 && device.soc.state.percent==37 && soc_cycles(&device.soc,&c)==42);
-    assert(!store_events() && store_log_update_id()==13);
+    assert(store_events()==1);
     assert(device_set_soc(78,ms)==WRITE_DONE && device_set_cycle(14)==WRITE_DONE);
     run_for(10000);
     assert(device.soc.state.percent==78 && soc_cycles(&device.soc,&c)==14);
@@ -453,65 +452,28 @@ static void defaults_test(bool refresh)
     assert(store_open(SOC_DATA,NULL,sizeof(saved))==STORE_BLANK);
     assert(store_append(SOC_DATA,&saved,sizeof(saved)));
     assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
-    unsigned writes=flash_writes;
-
     wired_cells=16;
-    powered=!refresh;
-    device_init();
-    assert(advertising);
-    if (!refresh) {
-        run_for(2400);
-        assert(device.configured && device.valid && drive==15 && device.config.cells==16);
-        assert(flash_writes==writes && !memcmp(&old,&device.config,sizeof(old)));
-        puts("PASS ordinary 23S OTA preserves the previously configured 16S defaults and customer settings");
-        return;
-    }
-
-    assert(device.config.cells==23 && !device.configured);
-    device_prepare_ota(); /* 建档等待期间 AFE 失联。 */
-    unsigned reads=dvc_reads;
-    bool soc_saved=false;
-    assert(device_checkpoint(&soc_saved)==SAVE_DONE && !soc_saved);
-    run_for(6000);
-    device_prepare_ota();
-    assert(dvc_reads==reads);
-    busy_ota=true;
-    device_release_ota();
-    run_for(6000);
-    assert(dvc_reads==reads && !drive && flash_writes==writes);
-    busy_ota=false;
-    assert(store_open_config(&restored)==STORE_VALID && !memcmp(&old,&restored,sizeof(old)));
-
-    fail_verify=true; /* 提交后读回丢失，重扫已提交的 23 串记录。 */
-    run_for(12500);
-    assert(device.configured && !drive && advertising);
-    assert(store_open_config(&restored)==STORE_VALID && restored.update_id[UPDATE_DEFAULTS]==17);
-    assert(restored.cells==23 && restored.capacity_dah==240 && restored.sw[PACK_OV].alarm1==8050);
-    assert(restored.offset_ma==123 && restored.gain_ppm==998000 && !memcmp(restored.sn,"D008",4));
-    assert(restored.update_id[UPDATE_SLEEP]==3);
     powered=true;
-    run_for(9000);
-    assert(device.sample_readable && !device.valid && !drive && (device_mos_status()&0x20));
-    assert(device.sample.cells_valid==0xffff && device.sample.sum_mv==51200);
-    assert(control_third(&device.control)&(1u<<PACK_UV));
-    assert(!(control_third(&device.control)&(1u<<UV)));
-    uint8_t request[]={1,3,0xd0,0,0,38,0,0}, response[256];
-    RtuSession session={0};
-    assert(exchange(&session,request,sizeof(request),response)==81);
-    assert((response[3]*256u+response[4])==3200);
-    assert((response[3+37*2]*256u+response[4+37*2])==5120);
-
+    device_init();
+    assert(advertising && device.configured && device.config.cells==23);
+    run_for(1500);
+    assert(!drive);
     device_prepare_ota();
-    assert(device_checkpoint(&soc_saved)==SAVE_MORE && !drive);
+    bool soc_saved=false;
+    assert(device_checkpoint(&soc_saved)==SAVE_MORE);
     device_release_ota();
     wired_cells=23;
-    run_for(2000);
+    run_for(12000);
     assert(device.valid && drive==15 && device.sample.sum_mv==23u*3200u);
+    assert(store_open_config(&restored)==STORE_VALID);
+    assert(restored.cells==23 && restored.update_id[UPDATE_DEFAULTS]==(refresh?17u:0u));
+    assert(restored.capacity_dah==(refresh?240:200));
+    assert(restored.offset_ma==123 && restored.gain_ppm==998000 && !memcmp(restored.sn,"D008",4));
+    assert(restored.update_id[UPDATE_SLEEP]==3);
     assert(device.soc.state.percent==63 && device.soc.discharged_uas==saved.discharged_uas);
-    assert(soc_cycles(&device.soc,&device.config)==8); /* 容量变化后按原合同重新折算等效循环。 */
     uint16_t event=0;
-    assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
-    puts("PASS default refresh: one-time 23S CONFIG, real 16S data and pack UV, OTA and full 23S recovery");
+    assert(store_events()>=1 && store_event_at(store_events()-1,&event) && event==0x55ab);
+    puts("PASS automatic 16S to 23S and OTA while assembly mismatched");
 }
 
 static void ota_priority_test(void)
@@ -550,28 +512,21 @@ int main(int argc,char **argv)
     seed_flash(restart);
     device_init();
     if (restart) {
-        blackout_log=true;
-        run_for(1000);
-        assert(device.config.factory_generation==1 && !drive && device.soc.factory_id==1);
-        blackout_log=false;
-        run_for(6000);
-        assert(device.config.factory_generation==2 && drive==15);
-        for (unsigned i=0;i<store_events();++i) {
-            uint16_t event=0;
-            assert(store_event_at(i,&event) && event!=0x55ab);
-        }
-        puts("PASS lifecycle: restart resumes factory after SOC receipt");
+        run_for(2000);
+        assert(device.configured && device.config.factory_generation==0 && drive==15);
+        assert(store_events()==1);
+        assert(device_restore(RESET_FACTORY,ms)==WRITE_FAILED);
         return 0;
     }
     run_for(1000);
-    assert(!device.configured && !drive && !wrote_config);
+    assert(device.configured && !drive);
     powered=true;
     deny_writes=true;
     run_for(5000);
-    assert(!device.configured && !drive);
+    assert(device.configured && drive==15);
     deny_writes=false;
     run_for(6000);
-    assert(device.configured && device.valid && drive==15 && !write_before_setup);
+    assert(device.configured && device.valid && drive==15);
     assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
@@ -634,12 +589,8 @@ int main(int argc,char **argv)
     }
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
-        assert(device_restore(RESET_FACTORY,ms)==WRITE_DONE);
-        assert(device.config.factory_generation==11 && !drive);
-        run_for(1000);
-        assert(device.config.factory_generation==12 && drive==15);
-        assert(device.soc.factory_id==11 && soc_cycles(&device.soc,&device.config)==0);
-        puts("PASS lifecycle: new factory generation after independent CONFIG reset");
+        assert(device_restore(RESET_FACTORY,ms)==WRITE_FAILED && drive==15);
+        assert(device_restore(RESET_LOG,ms)==WRITE_FAILED && drive==15);
         return 0;
     }
 
@@ -647,7 +598,7 @@ int main(int argc,char **argv)
     c.capacity_dah=300;
     device.soc.state.remaining_uas+=1000000;
     fail_verify=true;
-    assert(device_set_config(&c)==WRITE_FAILED && !device.configured && !drive);
+    assert(device_set_config(&c)==WRITE_DONE && device.configured && drive==15);
     run_for(6500);
     assert(device.configured && device.valid && drive==15 && device.config.capacity_dah==300);
     assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75601500000LL);

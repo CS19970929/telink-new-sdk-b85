@@ -141,7 +141,7 @@ def choose_build(editor=None):
         ttk.Button(panel, text="打开保护参数源码", command=open_protection_defaults).grid(
             row=7, column=1, sticky="e", pady=(6, 0))
     ttk.Label(panel, text="保存源码配置并提交 Git 后，可导出带提交号的 BIN。\n"
-                          "普通 OTA 保留板上配置。刷新编号须大于板上记录。\n"
+                          "普通 OTA 保参；串数/电芯类型变化自动重建产品参数。\n"
                           "编译并 OTA 前，请在安卓 App 连接待升级的 D008。").grid(
         row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
     buttons = ttk.Frame(panel)
