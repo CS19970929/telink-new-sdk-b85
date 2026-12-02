@@ -1,0 +1,44 @@
+name: D008 极简重构验证
+
+on:
+  push:
+    branches: [refactor/d008-confirmed-protection-20261202]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: D008 主机回归
+        run: python d008/tests/run.py
+  tc32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/telink-semi/telink-dev-tc32@sha256:b624c09e880cfc39d8d034062097b6bfeecab91c816fcc32fccd611eafe8d85a
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [16s-lfp, 20s-nmc, 23s-lfp, 24s-lfp]
+    env:
+      TC32_BIN: /opt/toolchain/tc32/bin
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 准备 Python
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y --no-install-recommends python3
+          fi
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: 链接 ELF 并核对资源（不生成镜像）
+        run: python3 d008/build.py --profile ${{ matrix.profile }}
