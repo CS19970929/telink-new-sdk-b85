@@ -10,6 +10,7 @@ bool store_available(Domain domain);
 extern bool store_deferred;
 bool store_append(Domain domain, const void *data, unsigned size);
 bool store_prepare_space(Domain domain);
+bool store_prepare_idle(uint32_t ms);
 enum { LOG_PAYLOAD_BYTES=14 };
 StoreResult store_open_log(void);
 bool store_log_append(uint16_t event);

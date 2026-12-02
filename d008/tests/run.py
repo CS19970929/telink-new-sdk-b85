@@ -19,7 +19,7 @@ CASES = {
 LIFECYCLE_SCENARIOS = (
     (), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
     ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
-    ("ota-priority",),
+    ("ota-priority",), ("intermittent-afe",),
 )
 
 def main():
@@ -43,7 +43,7 @@ def main():
                       "D008_UPDATE(UPDATE_ENDPOINTS,4,full_mv,uint16_t,3520,2630),"] if name == "policy" else []
             if name == "lifecycle_updates":
                 policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
-                          "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42", "-DD008_LOG_CLEAR_ID=13"]
+                          "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42"]
             if name == "lifecycle_refresh":
                 policy = ["-DD008_DEFAULTS_ID=17", "-DD008_CAPACITY_DAH=240"]
             if name == "radio":

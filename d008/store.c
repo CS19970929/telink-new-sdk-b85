@@ -184,6 +184,16 @@ static bool recycle_sector(Journal *j,unsigned sector,uint32_t address)
     return true;
 }
 
+/* 空闲回收节奏归存储层；保留连接态禁止擦除的 NOR 约束。 */
+bool store_prepare_idle(uint32_t ms)
+{
+    static bool started;
+    static uint32_t last;
+    if (started && ms-last<5000u) return true;
+    started=true;last=ms;
+    return store_prepare_space(CONFIG_DATA) && store_prepare_space(SOC_DATA);
+}
+
 bool store_prepare_space(Domain d)
 {
     store_deferred=false;

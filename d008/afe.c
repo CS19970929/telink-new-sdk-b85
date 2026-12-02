@@ -16,6 +16,10 @@ static uint8_t setup_index, seen, progress, drive_cache;
 static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
+/* 仅用于反向续流/过流恢复，普通业务采样允许重复 CC2。 */
+static bool current_seen;
+static uint32_t current_ms;
+enum { CURRENT_QUALIFY_MS=600 };
 static bool zero_checked;
 static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
 static uint32_t zero_started_ms, zero_poll_ms;
@@ -137,7 +141,7 @@ void afe_begin(const Config *config,bool recalibrate)
 {
     setup = config; setup_index = 0; seen = progress = 0;
     startup = (DvcStartup){0};
-    activity_started = outputs_known = false;
+    activity_started = outputs_known = current_seen = false;
     zero_stage=ZERO_IDLE;
     if (recalibrate) zero_checked=false;
 }
@@ -202,6 +206,10 @@ AfeResult afe_setup_step(uint32_t ms)
     uint8_t fet, trim, status;
     if (!dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) || !dvc_read(0x7e,&trim,1) ||
         !dvc_read(0x01,&status,1)) return AFE_ERROR;
+    /* IWT 历史位只在完整重配且四路输出已确认关闭后解除。 */
+    uint8_t alarm;
+    if (!dvc_read(0,&alarm,1)) return AFE_ERROR;
+    if ((alarm&0x80u) && (!afe_ack(0x80u,&alarm) || (alarm&0x80u))) return AFE_ERROR;
     rpu = 6800u + trim*25u;
     zero_checked=true;
     /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
@@ -224,6 +232,7 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
     if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
     if (!dvc_read(0,header,sizeof(header))) return AFE_ERROR;
+    if (header[0]&0x80u) return AFE_UNSAFE;
     uint8_t flags = header[1] & ADC_DONE; /* 0x01 的 VADF 与 CC2F 读清 */
     seen |= flags; progress |= flags;
     if (!activity_started || progress == ADC_DONE) {
@@ -265,6 +274,9 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
         uint32_t pack_mv=((uint32_t)be16(header+7)*128u+5u)/10u;
         next.sum_mv=pack_mv>=PACK_MIN_MV && pack_mv<=PACK_MAX_MV?pack_mv:0;
     }
+    if (!complete) current_seen=false;
+    else if (next.current_fresh) {current_seen=true;current_ms=ms;}
+    next.current_qualified=complete && current_seen && ms-current_ms<=CURRENT_QUALIFY_MS;
     *out = next;
     return complete?AFE_OK:AFE_PARTIAL;
 }
@@ -304,7 +316,22 @@ bool afe_read_fets(uint8_t *fet)
 bool afe_confirm_off(uint32_t ms)
 {
     uint8_t fet;
-    return afe_disable_outputs(ms) && afe_read_fets(&fet) && !fet;
+    return afe_disable_outputs(ms) && dvc_read(0x06,&fet,1) && !(fet&FET_FEEDBACK_MASK);
+}
+
+void afe_sample_gap(void)
+{
+    current_seen=false;
+}
+
+bool afe_apply_outputs(uint8_t drive,uint32_t balance,uint8_t ack,Sample *sample,uint32_t ms)
+{
+    bool changed=!outputs_known || drive!=drive_cache;
+    if (!afe_outputs(drive,balance,ms)) return false;
+    if (ack && !afe_ack(ack,&sample->alarms)) return false;
+    if ((changed || ack) && !afe_read_fets(&sample->fet)) return false;
+    unsigned forced_off=(!(drive&2u)?1u:0u) | (!(drive&8u)?2u:0u);
+    return !(sample->fet&forced_off);
 }
 
 bool afe_ack(uint8_t flags, uint8_t *remaining)

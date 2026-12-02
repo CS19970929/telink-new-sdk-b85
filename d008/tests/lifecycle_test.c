@@ -399,9 +399,11 @@ static void sleep_test(const char *name)
         set_current(0);
         queued_ota=true;
         samples_for(200);
-        assert(device.valid && !power_cut && !drive);
+        assert(!device.valid && !power_cut && !drive);
         queued_ota=false;
         samples_for(200);
+        assert(device.valid && !power_cut);
+        samples_for(180000); /* OTA 中断了欠压确认的有效采样。 */
     }
     assert(!device.valid);
     run_for(1000);
@@ -425,7 +427,7 @@ static void deployment_updates_test(void)
     device_init();
     run_for(6000);
     assert(drive==15 && device.soc.state.percent==37 && soc_cycles(&device.soc,&c)==42);
-    assert(!store_events() && store_log_update_id()==13);
+    assert(store_events()==1); /* OTA 不再清除历史日志。 */
     assert(device_set_soc(78,ms)==WRITE_DONE && device_set_cycle(14)==WRITE_DONE);
     run_for(10000);
     assert(device.soc.state.percent==78 && soc_cycles(&device.soc,&c)==14);
@@ -493,7 +495,7 @@ static void defaults_test(bool refresh)
     run_for(9000);
     assert(device.sample_readable && !device.valid && !drive && (device_mos_status()&0x20));
     assert(device.sample.cells_valid==0xffff && device.sample.sum_mv==51200);
-    assert(control_third(&device.control)&(1u<<PACK_UV));
+    assert(!(control_third(&device.control)&(1u<<PACK_UV))); /* 部分样本只用于诊断。 */
     assert(!(control_third(&device.control)&(1u<<UV)));
     uint8_t request[]={1,3,0xd0,0,0,38,0,0}, response[256];
     RtuSession session={0};
@@ -551,16 +553,13 @@ int main(int argc,char **argv)
     device_init();
     if (restart) {
         blackout_log=true;
-        run_for(1000);
-        assert(device.config.factory_generation==1 && !drive && device.soc.factory_id==1);
+        run_for(1500);
+        assert(device.configured && drive==15 && !(device.config.factory_generation&1u));
         blackout_log=false;
-        run_for(6000);
-        assert(device.config.factory_generation==2 && drive==15);
-        for (unsigned i=0;i<store_events();++i) {
-            uint16_t event=0;
-            assert(store_event_at(i,&event) && event!=0x55ab);
-        }
-        puts("PASS lifecycle: restart resumes factory after SOC receipt");
+        assert(store_open_log()==STORE_VALID);
+        uint16_t event=0;
+        assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
+        puts("PASS legacy interrupted factory receipt does not gate MOS or clear logs");
         return 0;
     }
     run_for(1000);
@@ -610,12 +609,27 @@ int main(int argc,char **argv)
     }
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
-        assert(device_restore(RESET_FACTORY,ms)==WRITE_DONE);
-        assert(device.config.factory_generation==11 && !drive);
-        run_for(1000);
-        assert(device.config.factory_generation==12 && drive==15);
-        assert(device.soc.factory_id==11 && soc_cycles(&device.soc,&device.config)==0);
-        puts("PASS lifecycle: new factory generation after independent CONFIG reset");
+        unsigned writes=flash_writes;
+        assert(device_restore(RESET_FACTORY,ms)==WRITE_FAILED);
+        assert(device_restore(RESET_LOG,ms)==WRITE_FAILED);
+        assert(device_restore(RESET_SOC,ms)==WRITE_FAILED);
+        assert(flash_writes==writes && drive==15 && store_events()==1);
+        puts("PASS retired commands do not alter storage or gate outputs");
+        return 0;
+    }
+    if (argc>1 && !strcmp(argv[1],"intermittent-afe")) {
+        sample_error=true; samples_for(200);
+        assert(!drive && !device.valid && device.afe_fault);
+        sample_error=false; samples_for(200);
+        assert(drive==15 && device.valid);
+        sample_error=true; samples_for(200);
+        assert(!drive && !device.valid && !device.hw_applied);
+        unsigned reads=dvc_reads;
+        sample_error=false; samples_for(1000);
+        assert(reads==dvc_reads);
+        run_for(6000);
+        assert(drive==15 && device.valid);
+        puts("PASS intermittent AFE faults close outputs and enter bounded recovery");
         return 0;
     }
 

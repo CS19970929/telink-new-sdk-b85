@@ -38,7 +38,7 @@ typedef struct {
     uint32_t sum_mv, cells_valid;
     int32_t raw_ma, calibrated_ma, ma;
     uint8_t alarms, fet, min_index, max_index;
-    bool current_fresh;
+    bool current_fresh, current_qualified;
 } Sample;
 
 bool limit_low(unsigned index);

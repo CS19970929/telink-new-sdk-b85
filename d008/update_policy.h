@@ -22,6 +22,4 @@
 #define D008_CYCLE_UPDATE_COUNT 0u
 #endif
 
-#ifndef D008_LOG_CLEAR_ID
-#define D008_LOG_CLEAR_ID 0u
-#endif
+/* 旧版日志清除编号已废弃，不再执行跨域清除。 */
