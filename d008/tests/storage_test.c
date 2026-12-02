@@ -265,7 +265,7 @@ static void domain_cuts(Domain domain,unsigned record_bytes,unsigned sector,unsi
            domain,record_bytes,last+1,record_bytes+4);
 }
 
-static void log_clear_cuts(void)
+static void log_append_cuts(void)
 {
     memset(flash,255,sizeof(flash));
     assert(store_open_log()==STORE_BLANK);
@@ -275,17 +275,22 @@ static void log_clear_cuts(void)
         memcpy(flash,baseline,sizeof(flash));
         assert(store_open_log()==STORE_VALID);
         budget=cut;
-        bool committed=store_log_clear(7,3);
+        bool committed=store_log_append(257);
         budget=-1;
-        assert(store_open_log()==STORE_VALID);
-        assert(store_events()==(committed?0:100));
-        assert(store_log_update_id()==(committed?7:0));
-        assert(store_log_factory_id()==(committed?3:0));
-        assert(store_log_clear(7,3) && store_events()==0);
+        assert(store_open_log()==STORE_VALID && store_events()==100);
+        for (unsigned j=0;j<100;++j) {
+            uint16_t event=0;
+            assert(store_event_at(j,&event) && event==256u+(unsigned)committed-j);
+        }
+        assert(!memcmp(flash,baseline,0xc000));
+        assert(!memcmp(flash+0xe000,baseline+0xe000,sizeof(flash)-0xe000));
+        /* 中断后的坏槽或未完成擦除不能阻止再次正常追加。 */
         assert(store_log_append(777));
-        assert(store_open_log()==STORE_VALID && store_events()==1);
-        assert(store_log_clear(7,3) && store_events()==1);
+        assert(store_open_log()==STORE_VALID && store_events()==100);
+        uint16_t newest=0;
+        assert(store_event_at(0,&newest) && newest==777);
     }
+
     /* 两个扇区都已满，有效记录散落于大量坏槽之间。 */
     memset(flash,0,8192);
     memset(flash+0xc000,255,8192);
@@ -297,7 +302,39 @@ static void log_clear_cuts(void)
     assert(store_log_append(999) && store_log_degraded() && store_events()==5);
     uint16_t event=0;
     assert(store_open_log()==STORE_VALID && store_event_at(0,&event) && event==999);
-    puts("PASS log: clear receipts, rotate power cuts, old epoch suppression and damaged slots");
+    puts("PASS log: append/rotation power cuts, recovery and damaged slots");
+}
+
+/* 仅测试构造旧 V2 清除记录；生产固件不再提供清除入口。 */
+static void legacy_log_epoch(void)
+{
+    memset(flash,255,sizeof(flash));
+    assert(store_open_log()==STORE_BLANK);
+    for (unsigned i=1;i<=128;++i) assert(store_log_append(i));
+    /* 旧清除记录：seq/epoch=129，update=7，factory=3，event=0。 */
+    uint8_t old_clear[LOG_PAYLOAD_BYTES]={129,0,0,0,7,0,0,0,3,0,0,0,0,0};
+    assert(store_append(EVENT_DATA,old_clear,sizeof(old_clear)));
+    old_clear[12]=0x34; old_clear[13]=0x12;
+    assert(store_append(EVENT_DATA,old_clear,sizeof(old_clear)));
+    assert(store_open_log()==STORE_VALID && store_events()==1);
+    uint16_t event=0;
+    assert(store_event_at(0,&event) && event==0x1234);
+    assert(!store_log_append(0) && store_events()==1);
+    assert(store_log_append(0x5678));
+    assert(store_open_log()==STORE_VALID && store_events()==2);
+    assert(store_event_at(0,&event) && event==0x5678);
+    assert(store_event_at(1,&event) && event==0x1234);
+    /* 新记录仍采用原代号、原槽位，两个退役回执为零。 */
+    const uint8_t *payload=flash+0xd000+2*32+12;
+    assert(payload[0]==129 && payload[12]==0x78 && payload[13]==0x56);
+    for (unsigned i=4;i<12;++i) assert(!payload[i]);
+    for (unsigned i=0;i<300;++i) {
+        assert(store_log_append(0x7777));
+        if (!(i%11)) assert(store_open_log()==STORE_VALID);
+    }
+    assert(store_open_log()==STORE_VALID && store_events()==100);
+    for (unsigned i=0;i<100;++i) assert(store_event_at(i,&event) && event==0x7777);
+    puts("PASS log V2 upgrade: preserve current epoch, never resurrect cleared events");
 }
 
 int main(void)
@@ -329,7 +366,8 @@ int main(void)
     }
     domain_cuts(CONFIG_DATA,sizeof(Config),0,8);
     domain_cuts(SOC_DATA,sizeof(SocSnapshot),4,64);
-    log_clear_cuts();
+    log_append_cuts();
+    legacy_log_epoch();
     deferred_commit();
     deferred_second_page();
     prepare_soc_space();

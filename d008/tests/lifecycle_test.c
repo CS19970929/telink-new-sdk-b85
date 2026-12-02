@@ -183,7 +183,6 @@ static void seed_flash(bool restart)
     SocSnapshot saved=soc_snapshot(&s,&c);
     assert(store_open(SOC_DATA,0,sizeof(saved))==STORE_BLANK && store_append(SOC_DATA,&saved,sizeof(saved)));
     assert(store_open_log()==STORE_BLANK);
-    if (!restart) assert(store_log_clear(0,9));
     assert(store_log_append(0x55ab));
     wrote_config=write_before_setup=false;
 }
@@ -425,12 +424,13 @@ static void deployment_updates_test(void)
     device_init();
     run_for(6000);
     assert(drive==15 && device.soc.state.percent==37 && soc_cycles(&device.soc,&c)==42);
-    assert(!store_events() && store_log_update_id()==13);
+    uint16_t event=0;
+    assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
     assert(device_set_soc(78,ms)==WRITE_DONE && device_set_cycle(14)==WRITE_DONE);
     run_for(10000);
     assert(device.soc.state.percent==78 && soc_cycles(&device.soc,&c)==14);
     assert(store_open(SOC_DATA,&saved,sizeof(saved))==STORE_VALID && saved.soc_id==11 && saved.cycle_id==12);
-    puts("PASS lifecycle updates: SOC, cycle and log receipts persist and preserve customer edits");
+    puts("PASS lifecycle updates: SOC/cycle receipts persist and log is preserved");
 }
 
 static void defaults_test(bool refresh)
@@ -548,19 +548,18 @@ int main(int argc,char **argv)
     bool restart=argc>1 && !strcmp(argv[1],"factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
+    if (restart) blackout_log=true;
     device_init();
     if (restart) {
-        blackout_log=true;
-        run_for(1000);
-        assert(device.config.factory_generation==1 && !drive && device.soc.factory_id==1);
-        blackout_log=false;
+        /* LOG 不可读时，CONFIG/SOC 恢复出厂事务仍应完成。 */
         run_for(6000);
-        assert(device.config.factory_generation==2 && drive==15);
-        for (unsigned i=0;i<store_events();++i) {
-            uint16_t event=0;
-            assert(store_event_at(i,&event) && event!=0x55ab);
-        }
-        puts("PASS lifecycle: restart resumes factory after SOC receipt");
+        assert(device.config.factory_generation==2 && drive==15 && device.valid);
+        assert(device.soc.factory_id==1 && device.storage_fault);
+        blackout_log=false;
+        uint16_t event=0;
+        assert(store_open_log()==STORE_VALID && store_events()==1);
+        assert(store_event_at(0,&event) && event==0x55ab);
+        puts("PASS lifecycle: restart resumes factory despite unavailable LOG");
         return 0;
     }
     run_for(1000);
@@ -610,12 +609,16 @@ int main(int argc,char **argv)
     }
 
     if (argc>1 && !strcmp(argv[1],"factory-generation")) {
+        unsigned before=history_count();
+        assert(device_restore(9,ms)==WRITE_FAILED); /* 旧日志清除命令已退役。 */
         assert(device_restore(RESET_FACTORY,ms)==WRITE_DONE);
         assert(device.config.factory_generation==11 && !drive);
         run_for(1000);
         assert(device.config.factory_generation==12 && drive==15);
         assert(device.soc.factory_id==11 && soc_cycles(&device.soc,&device.config)==0);
-        puts("PASS lifecycle: new factory generation after independent CONFIG reset");
+        assert(history_count()>=before && store_events()==1);
+        assert(store_event_at(0,&event) && event==0x55ab);
+        puts("PASS lifecycle: factory reset preserves RAM and Flash logs");
         return 0;
     }
 

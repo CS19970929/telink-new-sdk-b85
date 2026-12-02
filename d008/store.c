@@ -15,7 +15,8 @@ static Journal journal[DOMAIN_COUNT];
 bool store_deferred;
 static struct {uint32_t seq, addr;} recent[EVENTS];
 static unsigned count;
-static uint32_t log_epoch, log_update, log_factory;
+/* 兼容 LOG V2：继续识别旧日志代，防止已清除的旧事件重新出现。 */
+static uint32_t log_epoch;
 static bool log_degraded;
 
 static void put32(uint8_t *p,uint32_t n)
@@ -84,7 +85,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config
     memset(j,0,sizeof(*j)); j->bytes=size;
     if (d==EVENT_DATA) {
         count=0;
-        log_epoch=log_update=log_factory=0;
+        log_epoch=0;
     }
     bool dirty=false;
     for (unsigned sector=0;sector<2;++sector) {
@@ -109,10 +110,6 @@ static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config
             if (d==EVENT_DATA) index_log(slot+12,seq,address);
             if (!j->latest || (int32_t)(seq-j->sequence)>0) {
                 j->latest=address; j->sequence=seq;
-                if (d==EVENT_DATA) {
-                    log_update=get32(slot+16);
-                    log_factory=get32(slot+20);
-                }
                 if (latest) memcpy(latest,slot+12,size);
             }
         }
@@ -162,10 +159,7 @@ static bool commit_body(Domain d,uint8_t *slot,uint8_t *verify)
     }
     j->pending=0; j->latest=address; ++j->sequence;
     j->trusted_sectors|=1u<<(address>=base[d]+SECTOR);
-    if (d==EVENT_DATA) {
-        index_log(slot+12,j->sequence,address);
-        log_update=get32(slot+16); log_factory=get32(slot+20);
-    }
+    if (d==EVENT_DATA) index_log(slot+12,j->sequence,address);
     return true;
 }
 
@@ -269,30 +263,17 @@ StoreResult store_open_log(void)
     return store_open(EVENT_DATA,NULL,LOG_PAYLOAD_BYTES);
 }
 
-static bool write_log(uint32_t epoch,uint32_t update,uint32_t factory,uint16_t event)
+bool store_log_append(uint16_t event)
 {
-    uint8_t payload[LOG_PAYLOAD_BYTES];
-    put32(payload,epoch); put32(payload+4,update); put32(payload+8,factory);
+    if (!event) return false;
+    /* 保持 V2 的 14 字节载荷及原日志代，旧更新/出厂回执位置保留为零。 */
+    uint8_t payload[LOG_PAYLOAD_BYTES]={0};
+    put32(payload,log_epoch);
     payload[12]=(uint8_t)event; payload[13]=event>>8;
     return store_append(EVENT_DATA,payload,sizeof(payload));
 }
 
-bool store_log_append(uint16_t event)
-{
-    return event && write_log(log_epoch,log_update,log_factory,event);
-}
-
-bool store_log_clear(uint32_t update_id,uint32_t factory_id)
-{
-    if (!journal[EVENT_DATA].ready) return false;
-    if ((update_id || factory_id) && update_id<=log_update && factory_id<=log_factory) return true;
-    return write_log(journal[EVENT_DATA].sequence+1u,update_id>log_update?update_id:log_update,
-                     factory_id>log_factory?factory_id:log_factory,0);
-}
-
 uint32_t store_log_sequence(void) {return journal[EVENT_DATA].sequence;}
-uint32_t store_log_update_id(void) {return log_update;}
-uint32_t store_log_factory_id(void) {return log_factory;}
 bool store_log_degraded(void) {return log_degraded;}
 unsigned store_events(void) {return journal[EVENT_DATA].ready?count:0;}
 bool store_event_at(unsigned i,uint16_t *event)

@@ -36,18 +36,6 @@ void history_observe(uint16_t active,uint32_t ms)
         if ((rising&(1u<<i)) && ids[i]) history_note(ids[i],ms);
 }
 
-bool history_clear(uint32_t update_id,uint32_t factory_id)
-{
-    if (!store_available(EVENT_DATA) && store_open_log()==STORE_IO_ERROR) return false;
-    bool cleared=store_log_clear(update_id,factory_id);
-    if (!cleared && store_available(EVENT_DATA)) return false;
-    /* 清除提交结果不确定时，旧 RAM 事件不得写入可能已生效的下一代。 */
-    first=count=last_id=0;
-    interval_ms=0;
-    uncertain=false;
-    return cleared;
-}
-
 unsigned history_count(void)
 {
     unsigned total=count+store_events();

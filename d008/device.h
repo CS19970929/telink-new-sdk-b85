@@ -25,7 +25,7 @@ WriteResult device_set_cycle(unsigned cycles);
 WriteResult device_set_soc(unsigned percent,uint32_t ms);
 enum {
     RESET_SW=1, RESET_HW, RESET_BUSINESS, RESET_BALANCE, RESET_ENDPOINTS,
-    RESET_CALIBRATION, RESET_SOC, RESET_CYCLE, RESET_LOG, RESET_FACTORY=0xfac7
+    RESET_CALIBRATION, RESET_SOC, RESET_CYCLE, RESET_FACTORY=0xfac7
 };
 WriteResult device_restore(unsigned group,uint32_t ms);
 WriteResult device_set_config(const Config *candidate);

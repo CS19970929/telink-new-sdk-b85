@@ -270,7 +270,7 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
     if (r==0x2500 && n==35) return s->token?hw_write(p):2;
     if (r==0x2e10) {
         if (n!=1 || !s->token) return 2;
-        if ((v<RESET_SW || v>RESET_LOG) && v!=RESET_FACTORY) return 3;
+        if ((v<RESET_SW || v>RESET_CYCLE) && v!=RESET_FACTORY) return 3;
         return write_status(device_restore(v,ms));
     }
     if (r==0x2319) {

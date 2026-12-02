@@ -52,6 +52,9 @@ int main(void)
     /* Classic 和 Android 用同一 24 字读取。每字大端，Build ID 的低字在前。 */
     config_defaults(&device.config,16,false);
     uint16_t value;
+    RtuSession maintenance={.token=1};
+    const uint8_t obsolete_clear[]={0,9};
+    assert(register_write(&maintenance,0x2e10,1,obsolete_clear,0)==3);
     assert(register_read(&session,0x2100,&value) && value==3500);
     assert(register_read(&session,0x2101,&value) && value==3600);
     assert(register_read(&session,0x2102,&value) && value==3650);

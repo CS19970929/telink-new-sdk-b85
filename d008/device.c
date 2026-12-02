@@ -20,7 +20,7 @@ enum { SLEEP_UV=4, UV_SHUTDOWN_MS=180000, MAX_SAMPLE_GAP_MS=1000 };
 static uint32_t service_ms, command_shutdown_ms, soc_space_ms;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
-static unsigned config_attempts, soc_attempts, factory_attempts, log_attempts, shutdown_errors;
+static unsigned config_attempts, soc_attempts, factory_attempts, shutdown_errors;
 static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS;
 static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
 static void powerdown(uint32_t ms);
@@ -30,9 +30,8 @@ enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_M
 static uint32_t last_sample_ms, last_current_ms;
 static bool current_seen;
 static bool soc_init_pending;
-static uint32_t soc_retry_ms, soc_rest_ms, factory_retry_ms, log_retry_ms;
+static uint32_t soc_retry_ms, soc_rest_ms, factory_retry_ms;
 static bool soc_resting;
-static const uint32_t log_clear_id=D008_LOG_CLEAR_ID;
 static const uint32_t soc_update_id=D008_SOC_UPDATE_ID, cycle_update_id=D008_CYCLE_UPDATE_ID;
 typedef char SocPolicy[(D008_SOC_UPDATE_PERCENT<=101u && D008_CYCLE_UPDATE_COUNT<UINT16_MAX) ? 1 : -1];
 
@@ -213,8 +212,6 @@ static bool factory_step(uint32_t ms)
         device.soc=candidate;
         return true;
     }
-    if (!store_available(EVENT_DATA) || store_log_factory_id()!=id)
-        return history_clear(0,id);
     Config done=device.config;
     ++done.factory_generation;
     if (!store_available(CONFIG_DATA)) {
@@ -418,17 +415,6 @@ bool device_service(uint32_t ms)
         soc_retry_ms=ms;
         service_soc(ms);
     }
-    if (device.configured && !factory_pending() && !device_busy() &&
-        log_clear_id && log_attempts<STORAGE_ATTEMPTS &&
-        (!store_available(EVENT_DATA) || store_log_update_id()<log_clear_id) &&
-        (!log_retry_ms || ms-log_retry_ms>=5000)) {
-        log_retry_ms=ms;
-        store_deferred=false;
-        if (!history_clear(log_clear_id,0) && !store_deferred) {
-            ++log_attempts;
-            device.storage_fault=true;
-        }
-    }
     return true;
 }
 
@@ -501,18 +487,12 @@ WriteResult device_restore(unsigned group,uint32_t ms)
         return device_set_soc(soc_estimate(&device.config,&device.sample),ms);
     }
     if (group==RESET_CYCLE) return device_set_cycle(0);
-    if (group==RESET_LOG) {
-        store_deferred=false;
-        if (history_clear(0,0)) return WRITE_DONE;
-        return store_deferred ? WRITE_DEFERRED : WRITE_FAILED;
-    }
     Config c=device.config, defaults;
     config_defaults(&defaults,c.cells,c.nmc);
     if (group==RESET_FACTORY) {
-        if (!store_available(SOC_DATA) || !store_available(EVENT_DATA)) return WRITE_FAILED;
+        if (!store_available(SOC_DATA)) return WRITE_FAILED;
         uint32_t last=c.factory_generation;
         if (device.soc.factory_id>last) last=device.soc.factory_id;
-        if (store_log_factory_id()>last) last=store_log_factory_id();
         if (last>=UINT32_MAX-2u) return WRITE_FAILED;
         defaults.offset_ma=c.offset_ma; defaults.gain_ppm=c.gain_ppm;
         memcpy(defaults.sn,c.sn,sizeof(c.sn));
