@@ -240,7 +240,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     case 0x2f10: v=0x4d43; break;
     case 0x2f11: v=1; break;
     case 0x2f12: case 0x2f13: v=(device.allowed>>(r-0x2f12))&1; break;
-    case 0x2f14: v=device.valid?device.sample.fet:0; break;
+    case 0x2f14: v=device.sample.fet; break;
     case 0x2f15: v=device.valid; break;
     case 0x2f16: v=device_mos_status(); break;
     case 0x2f17: v=((device.outputs.drive&3)==3) | (((device.outputs.drive>>2)==3)<<1); break;

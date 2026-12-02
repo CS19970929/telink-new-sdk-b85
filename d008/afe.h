@@ -12,6 +12,8 @@ bool afe_setup_safe(void);
 bool afe_read_fets(uint8_t *fet);
 bool afe_confirm_off(uint32_t ms);
 AfeResult afe_sample(const Config *config, uint32_t ms, Sample *out);
+bool afe_set_mos(uint8_t drive);
+bool afe_set_balance(uint32_t balance,uint32_t ms);
 bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms);
 bool afe_disable_outputs(uint32_t ms);
 bool afe_ack(uint8_t flags, uint8_t *remaining);

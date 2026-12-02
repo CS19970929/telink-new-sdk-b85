@@ -580,6 +580,26 @@ int main(int argc,char **argv)
 
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
+    if (argc>1 && !strcmp(argv[1],"transient")) {
+        sample_error=true;
+        samples_for(200);
+        assert(drive==15 && !device.valid && !device.afe_fault);
+        sample_error=false;
+        samples_for(200);
+        assert(drive==15 && device.valid);
+        fail_setup=true;
+        assert(!device_refresh_hw() && drive==15);
+        fail_setup=false;
+        sample_error=true;
+        samples_for(800);
+        assert(drive==15 && !device.afe_fault);
+        samples_for(200);
+        assert(!drive && device.afe_fault);
+        sample_error=false;
+        run_for(6000);
+        assert(drive==15 && device.valid);
+        return 0;
+    }
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
         busy_ota=true;
         samples_for(200);
@@ -587,7 +607,7 @@ int main(int argc,char **argv)
         busy_ota=false;
         fail_drive_once=true;
         samples_for(200);
-        assert(!drive && !device.valid && device.afe_fault);
+        assert(drive==15 && !device.valid && !device.afe_fault);
         run_for(6000);
         assert(drive==15 && device.valid);
 
@@ -603,6 +623,10 @@ int main(int argc,char **argv)
         run_for(5000);
         assert(drive==15 && device.valid && device.hw_applied);
         cell_mv=0;
+        samples_for(200);
+        assert(drive==15 && !device.valid && !device.afe_fault);
+        samples_for(600);
+        assert(drive==15 && !device.afe_fault);
         samples_for(200);
         assert(!drive && !device.valid && device.afe_fault);
         puts("PASS AFE reset: safe fallback, watchdog silence, bus recovery and missing cell");

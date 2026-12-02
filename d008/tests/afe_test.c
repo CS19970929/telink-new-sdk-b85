@@ -169,8 +169,8 @@ static void post_camz_deadline(const Config *config,bool stalled)
     assert(setup_step()==AFE_WAIT);
     uint32_t verify_start=setup_ms;
     if (stalled) {
-        while (setup_ms-verify_start<1475u) assert(setup_step()==AFE_WAIT);
-        assert(setup_step()==AFE_ERROR);
+        while (setup_ms-verify_start<575u) assert(setup_step()==AFE_WAIT);
+        assert(setup_step()==AFE_OK); /* 已结束 CAMZ，校验等待超时降级。 */
     } else {
         /* 实板在总计 1.5 s 时仍无首帧。校零结束后两次转换各约 256 ms。 */
         for (unsigned sample=0;sample<2;++sample) {
@@ -295,7 +295,7 @@ int main(void)
     status=0x50;
     test_cc2=2400;
     afe_begin(&config,true);
-    assert(complete_setup()==AFE_ERROR && camz_writes==1); /* 有电流时不触发 CAMZ。 */
+    assert(complete_setup()==AFE_OK && camz_writes==1); /* 有电流时跳过校零，不阻止启动。 */
     test_cc2=0;
     camz_stuck=true;
     afe_begin(&config,true);

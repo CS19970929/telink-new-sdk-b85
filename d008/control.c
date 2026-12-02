@@ -6,10 +6,8 @@ enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD
 void control_gap(Control *p)
 {
     p->pending[0]=p->pending[1]=p->pending[2]=0;
-    p->alarm[0]=p->alarm[1]=0;
     p->load_seen=false;
     p->voltage_recovering=0;
-    p->balance = 0;
 }
 
 void control_acknowledged(Control *p, uint8_t ack, uint8_t alarms)

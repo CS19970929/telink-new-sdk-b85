@@ -13,14 +13,14 @@ enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x8
 static const Config *setup;
 static DvcStartup startup;
 static uint8_t setup_index, seen, progress, drive_cache;
-static bool outputs_known, activity_started;
+static bool drive_known, balance_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
-static bool zero_checked;
+static bool zero_checked, zero_degraded;
 static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
 static uint32_t zero_started_ms, zero_poll_ms;
 static int32_t zero_first_ma;
-enum { ZERO_TIMEOUT_MS=1500, ZERO_POLL_MS=20, ZERO_MAX_MA=1500, ZERO_SPREAD_MA=200 };
+enum { ZERO_TRY_MS=600, ZERO_CAMZ_TIMEOUT_MS=1500, ZERO_POLL_MS=20, ZERO_MAX_MA=1500, ZERO_SPREAD_MA=200 };
 static const uint32_t ntc_ohms[] = {
     248277, 182221, 135452, 101898, 77523, 59606, 46290, 36290, 28704, 22897, 18410, 14916,
     12171, 10000, 8269, 6881, 5759, 4847, 4101, 3488, 2981, 2559, 2207, 1912,
@@ -88,6 +88,12 @@ static int32_t calibrated_current(const Config *c,int32_t raw_ma)
     return (int32_t)(((int64_t)(raw_ma-c->offset_ma)*c->gain_ppm)/1000000);
 }
 
+static AfeResult zero_fallback(void)
+{
+    zero_degraded=true;
+    return AFE_OK;
+}
+
 static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 {
     uint8_t data[7], ctrl, status;
@@ -99,12 +105,13 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
         zero_stage=ZERO_BEFORE;
         return AFE_WAIT;
     }
-    if (ms-zero_started_ms>=ZERO_TIMEOUT_MS) return AFE_ERROR;
+    /* 校准质量/等待不足不是 AFE 故障。CAMZ 已启动则必须等硬件结束。 */
+    if (zero_stage!=ZERO_CAMZ && ms-zero_started_ms>=ZERO_TRY_MS) return zero_fallback();
     if (ms-zero_poll_ms<ZERO_POLL_MS) return AFE_WAIT;
     zero_poll_ms=ms;
     if (zero_stage==ZERO_CAMZ) {
         if (!dvc_read(0x55,&ctrl,1)) return AFE_ERROR;
-        if (ctrl&1u) return AFE_WAIT;
+        if (ctrl&1u) return ms-zero_started_ms>=ZERO_CAMZ_TIMEOUT_MS?AFE_ERROR:AFE_WAIT;
         if (!dvc_read(0x01,&status,1)) return AFE_ERROR;
         /* CAMZ 已完成并清除旧标志，两帧新 CC2 从这里单独计时。 */
         zero_started_ms=ms;
@@ -115,19 +122,20 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
     if (zero_stage==ZERO_BEFORE && (data[1]&STATUS_PD)) return AFE_OK;
     if (!(data[1]&CC2_DONE)) return AFE_WAIT;
     int32_t ma=calibrated_current(c,raw_current(data));
-    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_ERROR;
+    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return zero_fallback();
     if (zero_stage==ZERO_BEFORE) {
         /* 双 MOS 关闭且新 CC2 无明显电流，才允许芯片执行一次 CAMZ。 */
         if (!dvc_read(0x55,&ctrl,1) || (ctrl&0x88)!=0x88) return AFE_ERROR;
         if (ctrl&1u) return AFE_WAIT;
         ctrl|=1u;
         if (!dvc_write(0x55,&ctrl,1)) return AFE_ERROR;
+        zero_started_ms=ms;
         zero_stage=ZERO_CAMZ;
     } else if (zero_stage==ZERO_FIRST) {
         zero_first_ma=ma;
         zero_stage=ZERO_SECOND;
     } else {
-        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA) return AFE_ERROR;
+        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA) return zero_fallback();
         return AFE_OK;
     }
     return AFE_WAIT;
@@ -137,9 +145,9 @@ void afe_begin(const Config *config,bool recalibrate)
 {
     setup = config; setup_index = 0; seen = progress = 0;
     startup = (DvcStartup){0};
-    activity_started = outputs_known = false;
+    activity_started = drive_known = balance_known = false;
     zero_stage=ZERO_IDLE;
-    if (recalibrate) zero_checked=false;
+    if (recalibrate) {zero_checked=false;zero_degraded=false;}
 }
 
 static bool prepare_startup_scd(void)
@@ -205,7 +213,7 @@ AfeResult afe_setup_step(uint32_t ms)
     rpu = 6800u + trim*25u;
     zero_checked=true;
     /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
-    drive_cache = 0; balance_cache = 0; outputs_known = true;
+    drive_cache = 0; balance_cache = 0; drive_known = balance_known = true;
     return AFE_OK;
 }
 
@@ -222,8 +230,13 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     uint8_t watchdog;
     /* IWT 复位后回到关闭档。此时不得沿用驱动或保护已配置的缓存。 */
     if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
-    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
+    if ((watchdog&WDT_MASK)!=WDT_CONFIG) {
+        /* 普通读取错误不等同复位。再次经 CRC 读取确认实际配置失效。 */
+        if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
+        if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
+    }
     if (!dvc_read(0,header,sizeof(header))) return AFE_ERROR;
+    out->alarms=header[0]; out->fet=header[6]&3u;
     uint8_t flags = header[1] & ADC_DONE; /* 0x01 的 VADF 与 CC2F 读清 */
     seen |= flags; progress |= flags;
     if (!activity_started || progress == ADC_DONE) {
@@ -242,7 +255,8 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     next.raw_ma=raw_current(header);
     next.calibrated_ma=calibrated_current(c,next.raw_ma);
     next.ma=next.calibrated_ma;
-    if (next.ma > -CURRENT_DEADBAND_MA && next.ma < CURRENT_DEADBAND_MA) next.ma=0;
+    int32_t deadband=zero_degraded?500:CURRENT_DEADBAND_MA;
+    if (next.ma > -deadband && next.ma < deadband) next.ma=0;
     next.min_mv = UINT16_MAX;
     bool complete=true;
     for (unsigned start=0;start<24;start+=8) {
@@ -269,28 +283,43 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     return complete?AFE_OK:AFE_PARTIAL;
 }
 
-bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms)
+bool afe_set_mos(uint8_t drive)
 {
-    if ((!outputs_known || drive_cache != drive) && !dvc_set(0x51,drive,0xff)) {
-        outputs_known = false; return false;
+    if ((!drive_known || drive_cache!=drive) && !dvc_set(0x51,drive,0xff)) {
+        drive_known=false;
+        return false;
     }
-    drive_cache = drive;
-    if (!outputs_known || balance != balance_cache || (balance && ms-balance_ms >= 45000)) {
-        uint8_t data[] = {balance >> 16,balance >> 8,balance}, check[3];
-        if (!dvc_write(0x67,data,3) || !dvc_read(0x67,check,3) || memcmp(data,check,3)) {
-            outputs_known = false; return false;
-        }
-        balance_cache = balance; balance_ms = ms;
-    }
-    outputs_known = true;
+    drive_cache=drive;
+    drive_known=true;
     return true;
+}
+
+bool afe_set_balance(uint32_t balance,uint32_t ms)
+{
+    if (!balance_known || balance!=balance_cache || (balance && ms-balance_ms>=45000)) {
+        uint8_t data[]={balance>>16,balance>>8,balance}, check[3];
+        if (!dvc_write(0x67,data,3) || !dvc_read(0x67,check,3) || memcmp(data,check,3)) {
+            balance_known=false;
+            return false;
+        }
+        balance_cache=balance; balance_ms=ms;
+    }
+    balance_known=true;
+    return true;
+}
+
+bool afe_outputs(uint8_t drive,uint32_t balance,uint32_t ms)
+{
+    return afe_set_mos(drive) && afe_set_balance(balance,ms);
 }
 
 bool afe_disable_outputs(uint32_t ms)
 {
     /* 请求硬关闭时忽略缓存，实际重写并读回驱动和均衡寄存器。 */
-    outputs_known=false;
-    return afe_outputs(0,0,ms);
+    drive_known=balance_known=false;
+    bool mos=afe_set_mos(0);
+    bool balance=afe_set_balance(0,ms);
+    return mos && balance;
 }
 
 bool afe_read_fets(uint8_t *fet)
