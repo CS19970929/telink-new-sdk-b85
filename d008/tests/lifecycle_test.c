@@ -397,7 +397,7 @@ static void sleep_test(const char *name)
         samples_for(180400);
         assert(device.valid && !power_cut && (device.control.hw_faults&CUV));
         set_current(0);
-        queued_ota=true;
+        queued_ota=true; device_prepare_ota();
         samples_for(200);
         assert(!device.valid && !power_cut && !drive);
         queued_ota=false;
@@ -470,15 +470,14 @@ static void defaults_test(bool refresh)
     }
 
     assert(device.config.cells==23 && !device.configured);
-    device_prepare_ota(); /* 建档等待期间 AFE 失联。 */
+    queued_ota=true; device_prepare_ota(); /* 建档等待期间 AFE 失联。 */
     unsigned reads=dvc_reads;
     bool soc_saved=false;
     assert(device_checkpoint(&soc_saved)==SAVE_DONE && !soc_saved);
     run_for(6000);
-    device_prepare_ota();
     assert(dvc_reads==reads);
     busy_ota=true;
-    device_release_ota();
+    queued_ota=false;
     run_for(6000);
     assert(dvc_reads==reads && !drive && flash_writes==writes);
     busy_ota=false;
@@ -503,9 +502,9 @@ static void defaults_test(bool refresh)
     assert((response[3]*256u+response[4])==3200);
     assert((response[3+37*2]*256u+response[4+37*2])==5120);
 
-    device_prepare_ota();
+    queued_ota=true; device_prepare_ota();
     assert(device_checkpoint(&soc_saved)==SAVE_MORE && !drive);
-    device_release_ota();
+    queued_ota=false;
     wired_cells=23;
     run_for(2000);
     assert(device.valid && drive==15 && device.sample.sum_mv==23u*3200u);
@@ -523,14 +522,12 @@ static void ota_priority_test(void)
     defer_programs=1;
     assert(device_set_config(&next)==WRITE_DEFERRED && !drive);
     assert(device_request_shutdown(ms));
-    queued_ota=true;
+    queued_ota=true; device_prepare_ota();
     connected=true;
     run_for(600);
     assert(advertising && !terminate && !power_cut && !drive);
-    device_prepare_ota();
     busy_ota=true;
     queued_ota=false;
-    device_release_ota();
     run_for(600);
     assert(advertising && !terminate && !power_cut && !drive);
     busy_ota=false;
@@ -580,7 +577,8 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
-        busy_ota=true;
+        queued_ota=true; device_prepare_ota();
+        busy_ota=true;queued_ota=false;
         samples_for(200);
         assert(!drive);
         busy_ota=false;
@@ -615,6 +613,33 @@ int main(int argc,char **argv)
         assert(device_restore(RESET_SOC,ms)==WRITE_FAILED);
         assert(flash_writes==writes && drive==15 && store_events()==1);
         puts("PASS retired commands do not alter storage or gate outputs");
+        return 0;
+    }
+    if (argc>1 && !strcmp(argv[1],"iwt-recovery")) {
+        cell_mv=3800;
+        chip[0]=IWT|COV;
+        samples_for(200);
+        assert(!drive && !device.valid && !device.hw_applied);
+        run_for(1000);
+        assert(chip[0]==(IWT|COV));
+        run_for(5000);
+        assert(device.valid && device.hw_applied && !(chip[0]&IWT));
+        assert(device.control.hw_faults&COV);
+        puts("PASS IWT recovery clears only IWT after safe AFE setup");
+        return 0;
+    }
+    if (argc>1 && !strcmp(argv[1],"soc-checkpoint-retry")) {
+        queued_ota=true; device_prepare_ota();
+        bool saved=false;
+        device.soc.state.remaining_uas-=1000;
+        deny_writes=true;
+        assert(device_checkpoint(&saved)==SAVE_ERROR && !saved);
+        deny_writes=false;
+        assert(device_checkpoint(&saved)==SAVE_MORE && saved);
+        SocSnapshot snapshot;
+        assert(store_open(SOC_DATA,&snapshot,sizeof(snapshot))==STORE_VALID);
+        assert(snapshot.remaining_uas==device.soc.state.remaining_uas);
+        puts("PASS failed SOC checkpoint retries before advancing to logs");
         return 0;
     }
     if (argc>1 && !strcmp(argv[1],"intermittent-afe")) {
@@ -652,12 +677,12 @@ int main(int argc,char **argv)
     run_for(6000);
     assert(device.valid && drive==15 && device.config.hw_sc_a10==5600);
     fail_off=true;
-    device_prepare_ota();
+    queued_ota=true; device_prepare_ota();
     assert(!drive && device.afe_fault);
     unsigned quiet_reads=dvc_reads;
     run_for(5200);
     assert(dvc_reads==quiet_reads);
-    device_release_ota();
+    queued_ota=false;
     fail_off=false;
     run_for(6000);
     unsigned pending=history_count();
@@ -666,7 +691,7 @@ int main(int argc,char **argv)
     unsigned writes=flash_writes;
     run_for(3000);
     assert(flash_writes==writes && store_events()==1 && pending>=2);
-    device_prepare_ota();
+    queued_ota=true; device_prepare_ota();
     assert(!drive);
     bool soc_saved=false;
     fail_verify_log=true;
@@ -683,7 +708,7 @@ int main(int argc,char **argv)
     assert(exchange(&logs,frames,sizeof(frames),reply)==205 && reply[3]==7);
     writes=flash_writes;
     busy_ota=true;
-    device_release_ota();
+    queued_ota=false;
     run_for(2000);
     assert(!drive && flash_writes==writes && !device_request_shutdown(ms));
     busy_ota=false;

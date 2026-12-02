@@ -17,4 +17,4 @@ bool afe_disable_outputs(uint32_t ms);
 bool afe_ack(uint8_t flags, uint8_t *remaining);
 bool afe_shutdown(void);
 void afe_sample_gap(void);
-bool afe_apply_outputs(uint8_t drive,uint32_t balance,uint8_t ack,Sample *sample,uint32_t ms);
+bool afe_apply_outputs(uint8_t drive,uint32_t balance,uint8_t ack,Sample *sample,uint32_t ms,bool verify);

@@ -19,7 +19,7 @@ CASES = {
 LIFECYCLE_SCENARIOS = (
     (), ("factory-restart",), ("factory-generation",), ("shutdown-io",), ("protection",),
     ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
-    ("ota-priority",), ("intermittent-afe",),
+    ("ota-priority",), ("intermittent-afe",), ("iwt-recovery",), ("soc-checkpoint-retry",),
 )
 
 def main():

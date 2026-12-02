@@ -11,8 +11,8 @@
 
 Device device;
 static enum { SETUP, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
-static bool config_pending, config_offline, boot_storage_pending, boot_logged;
-static bool config_holding, ota_holding, command_shutdown_pending;
+static bool config_offline, boot_storage_pending;
+static bool config_holding, command_shutdown_pending;
 static uint32_t config_hold_ms, service_ms, command_shutdown_ms, quiet_ms;
 static uint32_t last_sample_ms, last_failure_ms;
 static bool failed_recently;
@@ -20,11 +20,11 @@ enum { UV_SHUTDOWN_MS=180000, MAX_SAMPLE_GAP_MS=1000, CONFIG_HOLD_MS=1200,
        CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3, COMMAND_REPLY_MS=500,
        OUTPUT_SAMPLE_MAX_AGE_MS=250 };
 static unsigned config_attempts, soc_attempts, shutdown_errors;
-static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS, soc_retry_ms;
+static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS, soc_retry_ms=0u-CONFIG_RETRY_MS;
 static bool shutdown_bus, shutdown_soc_saved;
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
-typedef struct {bool active;uint32_t since;} DelayTimer;
+typedef struct {uint32_t since;bool active;} DelayTimer;
 static DelayTimer sleep_normal, sleep_low, sleep_uv, update_rest;
 static bool soc_update_pending;
 static const uint32_t soc_update_id=D008_SOC_UPDATE_ID, cycle_update_id=D008_CYCLE_UPDATE_ID;
@@ -45,15 +45,27 @@ static bool delay_reached(DelayTimer *timer,bool condition,uint32_t ms,uint32_t 
 
 static bool ota_in_progress(void)
 {
-    return ota_holding || update_preparing() || update_active();
+    return update_preparing() || update_active();
+}
+
+/* 无效区间不积分、不积累恢复或休眠时间，保留已锁存保护。 */
+static void invalidate_sample(void)
+{
+    device.valid=device.sample_readable=false;
+    afe_sample_gap();
+    control_gap(&device.control);
+    reset_sleep();
+    update_rest.active=false;
+    device.soc.meter.last_valid=false;
+    device.soc.pending_endpoint=device.soc.direction=0;
+    device.soc.trip_known=false;
 }
 
 static void begin_setup(bool recalibrate)
 {
-    mode=SETUP; device.valid=device.sample_readable=device.hw_applied=false; config_holding=false;
-    reset_sleep();
-    update_rest.active=false;
-    control_gap(&device.control);
+    mode=SETUP;
+    device.hw_applied=config_holding=false;
+    invalidate_sample();
     afe_begin(&device.config,recalibrate);
 }
 
@@ -63,15 +75,6 @@ static void restore_soc(void)
     StoreResult status=store_open(SOC_DATA,&saved,sizeof(saved));
     if (status==STORE_VALID) (void)soc_restore(&device.soc,&device.config,&saved);
     soc_update_pending=device.soc.soc_id<soc_update_id || device.soc.cycle_id<cycle_update_id;
-}
-
-static void restore_runtime_storage(void)
-{
-    Device *d=&device;
-    if (d->configured && !d->soc.initialized) restore_soc();
-    StoreResult log=store_open_log();
-    d->storage_fault|=(d->configured && !store_available(SOC_DATA)) || log==STORE_IO_ERROR;
-    if (d->configured && !boot_logged) {history_note(1,0);boot_logged=true;}
 }
 
 static void load_config(void)
@@ -103,16 +106,18 @@ static void load_config(void)
             soc_reset_endpoint(&device.soc);
     }
     device.configured=state==STORE_VALID && !changed;
-    config_pending=!device.configured;
-    config_offline=state==STORE_VALID && changed;
+    config_offline|=state==STORE_VALID && changed;
 }
 
 void device_init(void)
 {
     load_config();
     device.allowed=device.configured ? CHARGE|DISCHARGE : 0;
-    restore_runtime_storage();
-    boot_storage_pending=config_pending;
+    if (device.configured) restore_soc();
+    StoreResult log=store_open_log();
+    device.storage_fault|=log==STORE_IO_ERROR || (device.configured && !store_available(SOC_DATA));
+    history_note(1,0);
+    boot_storage_pending=!device.configured;
     gpio_write(GPIO_PD7,1); dvc_bus_init();
     begin_setup(true);
 }
@@ -134,7 +139,7 @@ static WriteResult save_soc(const Soc *candidate)
 SaveStep device_checkpoint(bool *soc_saved)
 {
     if (update_active()) return SAVE_ERROR;
-    if (!device.configured) return ota_holding?SAVE_DONE:SAVE_ERROR;
+    if (!device.configured) return update_preparing()?SAVE_DONE:SAVE_ERROR;
     if (!device.soc.initialized) *soc_saved=true;
     if (!*soc_saved) {
         WriteResult result=save_soc(&device.soc);
@@ -177,8 +182,8 @@ WriteResult device_set_cycle(unsigned cycles)
 /* 仅执行镜像明确携带的 SOC/循环次数更新。日常 SOC 不建档、不轮询保存。 */
 static void service_soc(uint32_t ms)
 {
-    if (!soc_update_pending || !device.soc.initialized || soc_attempts>=STORAGE_ATTEMPTS)
-        return;
+    if (!device.soc.initialized || soc_attempts>=STORAGE_ATTEMPTS ||
+        ms-soc_retry_ms<CONFIG_RETRY_MS) return;
     Soc candidate=device.soc;
     bool changed=false;
     if (candidate.soc_id<soc_update_id &&
@@ -195,7 +200,7 @@ static void service_soc(uint32_t ms)
         candidate.cycle_id=cycle_update_id;
         changed=true;
     }
-    if (!changed || ms-soc_retry_ms<CONFIG_RETRY_MS) return;
+    if (!changed) return;
     soc_retry_ms=ms;
     WriteResult result=save_soc(&candidate);
     if (result==WRITE_DONE) {
@@ -212,11 +217,10 @@ static void silence(uint32_t ms)
 {
     /* 随后完全停止 I²C 访问，连诊断和读请求也不得喂到硬件 WDT。 */
     (void)afe_disable_outputs(ms);
-    device.valid=device.sample_readable=device.hw_applied=false; device.afe_fault=true;
-    config_holding=false;
+    device.hw_applied=config_holding=false;
+    device.afe_fault=true;
     device.outputs=(Outputs){0};
-    afe_sample_gap();control_gap(&device.control);
-    reset_sleep();update_rest.active=false;
+    invalidate_sample();
     mode=QUIET; quiet_ms=ms;
 }
 
@@ -224,9 +228,7 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 {
     uint8_t keep=((allowed&CHARGE)?0x03u:0u) | ((allowed&DISCHARGE)?0x0cu:0u);
     uint8_t drive=device.outputs.drive & keep & ~device.outputs.reverse_modes;
-    if (!afe_outputs(drive,0,ms) || !afe_read_fets(&device.sample.fet) ||
-        (!(drive&2u) && (device.sample.fet&CHARGE)) ||
-        (!(drive&8u) && (device.sample.fet&DISCHARGE))) {
+    if (!afe_apply_outputs(drive,0,0,&device.sample,ms,true)) {
         silence(ms);
         return false;
     }
@@ -238,7 +240,7 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 
 bool device_refresh_hw(void)
 {
-    if (mode!=SAMPLING || !device.configured || !device.hw_applied || update_active()) return false;
+    if (mode!=SAMPLING || !device.configured || !device.hw_applied || ota_in_progress()) return false;
     if (afe_read_profile(&device.config,&device.hw_profile)) return true;
     device.hw_error=4;
     silence(service_ms);
@@ -269,20 +271,12 @@ uint16_t device_mos_status(void)
 
 void device_prepare_ota(void)
 {
-    if (ota_holding) return;
-    ota_holding=true;
     config_holding=false;
-    /* AFE 失联时保持总线静默，由已启用的硬件看门狗关断。 */
+    /* radio.c 是 OTA 唯一状态所有者；START 前一次关闭。 */
     if (mode!=QUIET && !afe_confirm_off(service_ms)) silence(service_ms);
     device.outputs=(Outputs){0};
     device.sample.fet=0;
-    device.valid=device.sample_readable=false;
-    afe_sample_gap();control_gap(&device.control);reset_sleep();update_rest.active=false;
-}
-
-void device_release_ota(void)
-{
-    ota_holding=false;
+    invalidate_sample();
 }
 
 static void finish_powerdown(void)
@@ -296,23 +290,22 @@ static void finish_powerdown(void)
  * 升级更新也允许在 AFE 静默时提交；不因普通 Flash 提交重启配置。 */
 static void save_initial_config(uint32_t ms)
 {
-    Config before=device.config;
+    bool rescan=!store_available(CONFIG_DATA);
     store_deferred=false;
-    if (!store_available(CONFIG_DATA)) load_config();
-    bool changed=memcmp(&before,&device.config,sizeof(before))!=0;
+    if (rescan) load_config();
     config_retry_ms=ms;
     if (device.configured || store_append(CONFIG_DATA,&device.config,sizeof(device.config))) {
-        config_pending=config_offline=false;
+        config_offline=false;
         device.configured=true;
         config_attempts=0;
         if (boot_storage_pending) device.allowed=CHARGE|DISCHARGE;
         boot_storage_pending=false;
-        restore_runtime_storage();
+        if (!device.soc.initialized) restore_soc();
     } else if (!store_deferred) {
         device.storage_fault=true;
         ++config_attempts;
     }
-    if (changed && mode!=QUIET) begin_setup(false);
+    if (rescan && mode!=QUIET) begin_setup(false);
 }
 
 static void service_shutdown(uint32_t ms)
@@ -372,15 +365,15 @@ bool device_service(uint32_t ms)
     default: break;
     }
 
-    if (config_pending && config_attempts<STORAGE_ATTEMPTS &&
+    if (!device.configured && config_attempts<STORAGE_ATTEMPTS &&
         ms-config_retry_ms>=CONFIG_RETRY_MS && !wired_busy() &&
         ((mode==SETUP && afe_setup_safe()) || mode==SAMPLING ||
          (mode==QUIET && config_offline)))
         save_initial_config(ms);
 
-    if (mode==SAMPLING && device.configured && device.valid && !device_busy()) {
+    if (mode==SAMPLING && device.configured && device.valid && !config_holding && !wired_busy()) {
         if (soc_update_pending) service_soc(ms);
-        if (!wired_busy() && blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN &&
+        if (blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN &&
             !store_prepare_idle(ms) && !store_deferred) device.storage_fault=true;
     }
     return true;
@@ -412,7 +405,7 @@ WriteResult device_set_config(const Config *c)
         if (!store_available(CONFIG_DATA)) {
             /* 读回失去权威时不再运行旧 RAM 参数，下次先读已提交记录。 */
             device.configured=false;
-            config_pending=config_offline=true;
+            config_offline=true;
             config_attempts=0;
             device.storage_fault=true;
             if (hardware) device.hw_error=3;
@@ -491,7 +484,6 @@ static void powerdown(uint32_t ms)
     if (!shutdown_bus) device.afe_fault=true;
     shutdown_soc_saved=false;
     shutdown_errors=0;
-    ota_holding=false;
     shutdown_ms=ms;
     shutdown_attempt_ms=ms-SHUTDOWN_RETRY_MS;
     mode=SHUTDOWN_SAVE;
@@ -517,21 +509,9 @@ static void observe_faults(uint32_t ms)
     history_observe(active,ms);
 }
 
-/* 无效区间不进行积分、恢复判断或休眠计时；已锁存保护不会被清除。 */
-static void sample_gap(uint32_t tick,uint32_t ms)
+static void sample_error(AfeResult result,uint32_t ms)
 {
-    device.valid=device.sample_readable=false;
-    afe_sample_gap();
-    control_gap(&device.control);
-    reset_sleep();
-    update_rest.active=false;
-    if (device.configured && device.soc.initialized)
-        soc_sample(&device.soc,&device.config,&device.sample,&device.outputs,false,false,tick,ms);
-}
-
-static void sample_error(AfeResult result,uint32_t tick,uint32_t ms)
-{
-    sample_gap(tick,ms);
+    invalidate_sample();
     if (result==AFE_WAIT) return; /* 首次转换尚未完成，输出仍关闭。 */
     device.afe_fault=true;
     /* 一次失败立即撤销输出；短期再次失败或关断无法确认时进入静默。 */
@@ -566,18 +546,13 @@ void device_measure(uint32_t tick,uint32_t ms)
     Device *d=&device;
     if (mode>=SHUTDOWN_SAVE) return;
     if (mode!=SAMPLING || ota_in_progress()) {
-        /* 正常 OTA 已在 START 准备阶段核验关断；不访问静默 AFE。 */
-        if (mode==SAMPLING && (d->outputs.drive || d->outputs.balance || d->sample.fet)) {
-            if (!afe_confirm_off(ms)) silence(ms);
-            d->outputs=(Outputs){0};
-            d->sample.fet=0;
-        }
-        sample_gap(tick,ms);
+        /* 升级中不访问 AFE。START 前的关断由 radio.c 发起。 */
+        invalidate_sample();
         observe_faults(ms);
         return;
     }
     if (d->valid && ms-last_sample_ms>MAX_SAMPLE_GAP_MS) {
-        sample_error(AFE_UNSAFE,tick,ms);
+        sample_error(AFE_UNSAFE,ms);
         return;
     }
 
@@ -586,7 +561,7 @@ void device_measure(uint32_t tick,uint32_t ms)
     if (result==AFE_PARTIAL) {
         bool already_off=d->sample_readable && !d->valid && !d->outputs.drive &&
                          !d->outputs.balance && !next.fet;
-        sample_gap(tick,ms);
+        invalidate_sample();
         if (!already_off && !afe_confirm_off(ms)) {silence(ms);observe_faults(ms);return;}
         d->sample=next;d->sample.fet=0;
         d->outputs=(Outputs){0};
@@ -597,7 +572,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         observe_faults(ms);
         return;
     }
-    if (result!=AFE_OK) {sample_error(result,tick,ms);return;}
+    if (result!=AFE_OK) {sample_error(result,ms);return;}
 
     d->sample=next;
     d->valid=d->sample_readable=true;
@@ -612,8 +587,8 @@ void device_measure(uint32_t tick,uint32_t ms)
     Outputs out=control_sample(&d->control,&d->config,&d->sample,ms,
                                config_holding?0:d->allowed,
                                next.current_qualified,gpio_read(GPIO_PB1)!=0);
-    if (!afe_apply_outputs(out.drive,out.balance,out.ack,&d->sample,ms)) {
-        sample_error(AFE_UNSAFE,tick,ms);
+    if (!afe_apply_outputs(out.drive,out.balance,out.ack,&d->sample,ms,false)) {
+        sample_error(AFE_UNSAFE,ms);
         return;
     }
     d->outputs=out;
@@ -640,18 +615,9 @@ bool device_set_allowed(uint8_t allowed,uint32_t ms)
     bool fresh=mode==SAMPLING && device.valid && ms-last_sample_ms<=OUTPUT_SAMPLE_MAX_AGE_MS &&
         device.sample.current_qualified;
     if ((allowed & ~previous) && (!fresh || config_holding)) return false;
-    /* 关闭请求即使没有新样本也生效。静默期保存请求，保持总线关闭。 */
+    /* 权限修改在周期采样中重新计算保护；撤销权限立即关断。 */
     device.allowed=allowed;
-    if (!fresh || config_holding) return mode!=SAMPLING || revoke_outputs(allowed,ms);
-    Sample command_sample=device.sample;
-    command_sample.current_fresh=false;
-    Outputs next=control_sample(&device.control,&device.config,&command_sample,ms,allowed,
-                                true,gpio_read(GPIO_PB1)!=0);
-    if (!afe_apply_outputs(next.drive,next.balance,0,&device.sample,ms)) {
-        device.allowed &= previous;
-        silence(ms);
-        return false;
-    }
-    device.outputs=next;
+    if ((previous&~allowed) && mode==SAMPLING)
+        return revoke_outputs(allowed,ms);
     return true;
 }

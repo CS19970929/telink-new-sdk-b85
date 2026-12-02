@@ -9,7 +9,6 @@ Device device;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
 void device_prepare_ota(void) {++prepared;}
 bool device_busy(void) {return false;}
-void device_release_ota(void) {}
 void wired_pause_frame(void) {}
 SaveStep device_checkpoint(bool *saved)
 {
@@ -101,7 +100,7 @@ int main(void)
         assert(!update_active() && !ota_calls);
     }
     product_radio_poll(199);
-    assert(update_active() && ota_calls==1 && prepared==2 && !last_manual_latency);
+    assert(update_active() && ota_calls==1 && prepared==1 && !last_manual_latency);
     ota_result(OTA_WRITE_FLASH_ERR);
     assert(!update_active() && flash_locked && last_manual_latency==12);
     assert(restored_interval==24 && restored_latency==12 && restored_timeout==500);
@@ -120,8 +119,9 @@ int main(void)
     state=0;
     disconnected(0,NULL,0);
     pending_result=false;
+    unsigned cancelled_calls=checkpoint_calls;
     product_radio_poll(900);
-    assert(!ota_offline_retry && flash_locked && ota_calls==2);
+    assert(ota_stage==OTA_IDLE && checkpoint_calls==cancelled_calls && flash_locked && ota_calls==2);
     ota_program_offset=0x40000;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);
@@ -132,6 +132,8 @@ int main(void)
     checkpoint_error=true;
     ota_receive(&packet.att);
     product_radio_poll(1000);
+    product_radio_poll(1005);
+    product_radio_poll(1010);
     assert(ota_calls==3 && update_active());
     checkpoint_error=false;
     disconnect_before_ota_finish();

@@ -1,13 +1,19 @@
-# D008 device-lite refactor
+# D008 极简设备生命周期重构
 
-Baseline `cc6dd1ad00180bde63e99c1b76b5b1ef92038e6c`. CONFIG/SOC/LOG binary layout, NOR addresses, BLE OTA image guards, protection parameters and 200 ms schedule unchanged.
+基线：`cc6dd1ad00180bde63e99c1b76b5b1ef92038e6c`。不改变 CONFIG/SOC/LOG 二进制格式、NOR 分区地址、BLE OTA 镜像安全检查、硬件保护参数、200 ms 采样周期。
 
-- Initialization and CONFIG commit no longer restart AFE configuration merely because flash was committed. Initial safe-off and SCD guard remain; changed RAM parameters after a rescan require reconfiguration.
-- An invalid runtime sample closes MOS and balance immediately. A second error within one second, unsafe state or failed off verification enters five-second silence. Partial samples remain readable for diagnosis, not a separate software protection pipeline. Hardware alarm latches survive.
-- CC2 qualification lives in AFE, with 600 ms age bound for reverse-current and recovery paths. Repeat valid CC2 is accepted for ordinary protection and SOC. Manual permission-on retains its short sample age guard. AFE owns output feedback and W0C. IWT is cleared only after verified off and configuration.
-- SOC persists at checkpoints, manual SOC/cycle changes and explicit deployment updates. No automatic initial snapshot or periodic SOC persistence. Deployment OCV mode retains five seconds of qualified rest only while an explicit update is pending.
-- Old reset command 0x2E10 values RESET_SOC (OCV recalculation), RESET_LOG and RESET_FACTORY are rejected (exception 03). Independent group defaults, manual SOC percentage and cycle count remain. Odd legacy factory receipt is normalized on next CONFIG commit without replaying destructive cross-domain reset. Binary receipt fields and low-level log compatibility remain.
-- Idle preparation stays necessary because NOR erases are deferred during BLE connections. Storage owns five-second cadence. No business write while OTA active.
-- Shutdown retries SOC before marking it saved. After exhausting SOC retries, independent log saving is attempted within existing deadline.
-- Startup CAMZ policy, deadband, AFE thresholds and pin mapping, OTA slot checks are not changed.
-- Before production: verify real power-up/wake, MOS and WDT waveforms, repeated CRC/NAK, ADC freeze, interrupted writes, 16S/23S deployment, OTA recovery and 100-event shutdown.
+## 运行与安全边界
+
+- INIT_STORAGE 不再是独立设备状态。首次建档在已确认 MOS 关闭并应用正式 SCD 后执行；成功提交不重复初始化 AFE。存储权威丢失后重新扫描才允许重配。
+- 一次无效采样立即撤销 MOS/均衡；1 秒内再次失败、严重异常或关断无法确认时进入 5 秒静默。部分采样仅用于诊断，保留真实硬件锁存，不另跑软件保护。无效区间不参与积分、保护恢复或休眠计时。
+- CC2 安全恢复资格集中到 AFE 层，年龄上限 600 ms；正常重复 CC2 仍用于周期保护、SOC。手动开启保留短样本年龄门槛，正常周期重新计算保护并开通；关闭立即处理。AFE 统一输出反馈和 W0C。IWT 只在完整配置且确认关闭后清除；禁止非预期预驱动。
+- OTA 由 radio.c 唯一管理。START 前关闭输出，业务保存至多 400 ms、连续实际错误最多三次尝试，失败也进入原 SDK 安全升级入口；升级期间不访问 AFE 或写业务 Flash。START 准备期间断链取消准备，不再离线补存。
+- 三级休眠计时独立，OTA 中断连续采样后重新确认。关机重试 SOC 成功才转日志；SOC 达到重试上限后仍尽力保存独立日志，保留原关机总时限。
+- SOC 仅在关机、OTA 检查点、手动 SOC/循环次数修改及镜像明确指定更新时保存，不再常驻初始建档/定时保存。镜像显式 OCV 更新仍要求持续 5 秒静置，仅有该待执行任务才跟踪。
+- 废弃 0x2E10 的 RESET_SOC（主动 OCV 重估）、RESET_LOG、RESET_FACTORY（跨域恢复出厂），返回 Modbus 异常 03，不重新分配地址。保留独立参数组恢复默认值、直接修改 SOC、循环次数。旧奇数出厂回执在 CONFIG 提交时归一化，不重放破坏性的事务。磁盘回执字段及旧日志读取兼容保留。
+- 连接态禁止 NOR 擦除的约束不变；存储层统一 5 秒空闲准备节奏。旧串数默认保参策略及显式 defaults_id 刷新策略保持不变。
+- 启动 CAMZ、200 mA 死区、AFE 配置值与引脚定义保持不变，本轮不改其产品策略。
+
+## 验收
+
+运行 `python d008/tests/run.py`；目标链接运行 `python d008/build.py --profile 16s-lfp`（以及其它支持的 profile）。实板签核还需检查上电/充电唤醒、MOS/WDT 波形、间歇 CRC/NAK、ADC 停转、三域掉电、OTA 和满 100 条日志保存。
