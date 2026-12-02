@@ -120,8 +120,10 @@ int main(void)
     state=0;
     disconnected(0,NULL,0);
     pending_result=false;
+    unsigned interrupted_calls=checkpoint_calls;
     product_radio_poll(900);
-    assert(!ota_offline_retry && flash_locked && ota_calls==2);
+    assert(checkpoint_calls==interrupted_calls);
+    assert(!update_preparing() && flash_locked && ota_calls==2); /* 准备断链不再后台保存。 */
     ota_program_offset=0x40000;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);

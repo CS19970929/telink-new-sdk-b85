@@ -310,6 +310,9 @@ void device_prepare_ota(void)
 void device_release_ota(void)
 {
     ota_holding=false;
+    control_gap(&device.control);
+    sleep_tracking=0;
+    soc_resting=false;
 }
 
 static void finish_powerdown(void)
@@ -600,7 +603,7 @@ static void sample_failed(uint32_t ms,bool confirmed)
 void device_measure(uint32_t tick,uint32_t ms)
 {
     Device *d=&device;
-    if (mode!=SAMPLING) return;
+    if (mode!=SAMPLING || update_active()) return;
     Sample next={0};
     AfeResult result=afe_sample(&d->config,ms,&next);
     d->control.hw_faults|=next.alarms&(COV|CUV|OCD|OCC|SCD);

@@ -15,10 +15,10 @@ uint8_t device_address[6];
  * SEQ_ERR。65 可承载普通参数组，DVC 整组使用现有 0x42 分片事务。 */
 enum { D008_ATT_MTU=65 };
 static uint16_t lock_command, normal_interval, normal_latency, normal_timeout;
-static bool ble_updating, protection_ready, ota_offline_retry;
+static bool ble_updating, protection_ready;
 enum { OTA_IDLE, OTA_START_QUEUED, OTA_SAVING } ota_stage;
-enum { OTA_PREPARE_MS=400, OTA_OFFLINE_SAVE_MS=1800, OTA_SAVE_RETRY_MS=5 };
-static bool ota_soc_saved, ota_offline_started;
+enum { OTA_PREPARE_MS=400, OTA_SAVE_RETRY_MS=5 };
+static bool ota_soc_saved;
 static uint32_t ota_prepare_ms, ota_attempt_ms;
 static union {
     rf_packet_att_write_t packet;
@@ -72,7 +72,7 @@ static void stack_flash(u8 event,u32 start,u32 end)
 static int receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (p->l2capLen>3 && p->l2capLen<=D008_ATT_MTU && !request_size && !response_size) {
+    if (!ble_updating && !update_preparing() && p->l2capLen>3 && p->l2capLen<=D008_ATT_MTU && !request_size && !response_size) {
         unsigned n=p->l2capLen-3;
         memcpy(request,&p->value,n); request_size=n;
     }
@@ -90,6 +90,8 @@ static int ota_receive(void *packet)
         if (ble_updating || ota_stage!=OTA_IDLE) return 0;
         memcpy(ota_start_request.bytes,p,__builtin_offsetof(rf_packet_att_write_t,value)+expected);
         ota_stage=OTA_START_QUEUED;
+        /* OTA 优先，丢弃未完成的普通事务，释放 RTU 写者。 */
+        rtu_reset(&session); request_size=response_size=sent=0;
         return 0;
     }
     return ota_stage==OTA_IDLE ? otaWrite(packet) : 0;
@@ -130,7 +132,6 @@ static void ota_prepare_failed(uint8_t reason)
 {
     ota_stage=OTA_IDLE;
     device_release_ota();
-    ota_offline_retry=ota_offline_started=false;
     if ((ota_ccc[0]&1) && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         ota_result_t result={CMD_OTA_RESULT,reason,0};
         blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,12,(u8 *)&result,sizeof(result));
@@ -148,41 +149,25 @@ static void ota_checkpoint_poll(uint32_t ms)
         device_prepare_ota();
         wired_pause_frame();
         ota_stage=OTA_SAVING;
-        ota_offline_retry=ota_soc_saved=false;
+        ota_soc_saved=false;
         ota_prepare_ms=ms;
         ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
     }
-    bool starting=ota_stage==OTA_SAVING;
-    if (!starting) {
-        if (!ota_offline_retry || connected || ble_updating || device_busy()) return;
-        if (!ota_offline_started) {
-            ota_offline_started=true;
-            ota_prepare_ms=ms;
-            ota_attempt_ms=ms-OTA_SAVE_RETRY_MS;
-        }
-    }
-    SaveStep result=SAVE_ERROR;
-    if (ms-ota_prepare_ms<(starting?OTA_PREPARE_MS:OTA_OFFLINE_SAVE_MS)) {
+    if (ota_stage!=OTA_SAVING) return;
+    if (!connected) {ota_prepare_failed(OTA_FLOW_ERR);return;}
+
+    if (ms-ota_prepare_ms<OTA_PREPARE_MS) {
         if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
-        result=device_checkpoint(&ota_soc_saved);
+        SaveStep result=device_checkpoint(&ota_soc_saved);
         if (result==SAVE_MORE) return;
         ota_attempt_ms=ms;
         if (result==SAVE_WAIT) return;
-    }
-    if (!starting && result==SAVE_ERROR) {
-        ota_prepare_failed(OTA_WRITE_FLASH_ERR);
-        return;
+        /* 保存失败不作为 OTA 门禁。 */
     }
     ota_stage=OTA_IDLE;
-    ota_offline_retry=false;
-    if (starting) {
-        /* 业务保存失败或达到时限时，仍按 APP 槽校验进入恢复升级。 */
-        if (connected) {
-            device_prepare_ota();
-            otaWrite(&ota_start_request.packet);
-        }
-        device_release_ota();
-    }
+    device_prepare_ota();
+    otaWrite(&ota_start_request.packet);
+    device_release_ota();
 }
 
 static void disconnected(u8 event,u8 *data,int n)
@@ -192,8 +177,6 @@ static void disconnected(u8 event,u8 *data,int n)
     /* SDK 断链后还要写启动标志或清理目标槽。OTA 活动态和 Flash 锁由 SDK 收尾。 */
     if (ota_stage!=OTA_IDLE) {
         ota_stage=OTA_IDLE;
-        ota_offline_retry=true;
-        ota_offline_started=false;
         device_release_ota();
     }
     memset(ccc,0,2); memset(ota_ccc,0,2);
@@ -247,6 +230,7 @@ bool product_radio_reply_pending(void)
 void product_radio_poll(uint32_t ms)
 {
     ota_checkpoint_poll(ms);
+    if (ble_updating || update_preparing()) return;
     if (request_size) {
         unsigned size=rtu_channel(&session,request,request_size,response,ms);
         if (size==RTU_PENDING) return;
