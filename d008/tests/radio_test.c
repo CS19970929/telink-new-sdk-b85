@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 static bool pending_result, checkpoint_error;
-static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared;
+static unsigned requests, checkpoint_calls, wanted_checkpoints, prepared, data_calls;
 Device device;
 void rtu_reset(RtuSession *s) {memset(s,0,sizeof(*s));}
 void device_prepare_ota(void) {++prepared;}
@@ -33,9 +33,13 @@ static int otaWrite(void *packet)
 {
     rf_packet_att_write_t *p=packet;
     const uint8_t *bytes=&p->value;
-    assert(p->l2capLen==5 && bytes[0]==1 && bytes[1]==255);
-    ++ota_calls;
-    ota_start();
+    if (p->l2capLen==5 && bytes[0]==1 && bytes[1]==255) {
+        ++ota_calls;
+        ota_start();
+    } else {
+        assert(update_active() && p->l2capLen==23 && bytes[0]==data_calls && bytes[1]==0);
+        ++data_calls;
+    }
     return 0;
 }
 static unsigned blc_gatt_pushHandleValueNotify(unsigned handle,unsigned attr,const u8 *p,unsigned n)
@@ -101,7 +105,7 @@ int main(void)
         assert(!update_active() && !ota_calls);
     }
     product_radio_poll(199);
-    assert(update_active() && ota_calls==1 && prepared==2 && !last_manual_latency);
+    assert(update_active() && ota_calls==1 && prepared==1 && !last_manual_latency);
     ota_result(OTA_WRITE_FLASH_ERR);
     assert(!update_active() && flash_locked && last_manual_latency==12);
     assert(restored_interval==24 && restored_latency==12 && restored_timeout==500);
@@ -142,9 +146,24 @@ int main(void)
     assert(!update_active() && flash_locked);
 
     state=BLS_LINK_STATE_CONN;
+    pending_result=true;
     ota_receive(&packet.att);
     product_radio_poll(1100);
-    assert(ota_calls==4);
+    assert(update_preparing() && !update_active());
+    packet.att.l2capLen=23; value[0]=0; value[1]=0;
+    ota_receive(&packet.att);
+    value[0]=1;
+    ota_receive(&packet.att);
+    product_radio_poll(1150);
+    assert(ota_calls==4 && data_calls==2 && update_active());
+    ota_result(OTA_WRITE_FLASH_ERR);
+    packet.att.l2capLen=5; value[0]=1; value[1]=255;
+    ota_receive(&packet.att);
+    packet.att.l2capLen=23; value[0]=2; value[1]=0;
+    ota_receive(&packet.att); /* START 和 DATA 在同一次 SDK 轮询到达。 */
+    product_radio_poll(1200);
+    assert(ota_calls==5 && data_calls==3 && update_active());
+    pending_result=false;
     disconnect_before_ota_finish();
     ota_result(OTA_SUCCESS);
     assert(update_active() && !flash_locked);

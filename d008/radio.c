@@ -24,6 +24,13 @@ static union {
     rf_packet_att_write_t packet;
     uint8_t bytes[__builtin_offsetof(rf_packet_att_write_t,value)+sizeof(ota_startExt_t)];
 } ota_start_request;
+/* START 与 DATA 可能同一轮 SDK 主循环交付；保留 RX FIFO 深度内的早到包。 */
+static union {
+    rf_packet_att_write_t packet;
+    uint8_t bytes[__builtin_offsetof(rf_packet_att_write_t,value)+D008_ATT_MTU-3];
+} ota_early[8];
+static unsigned ota_early_count;
+static void ota_prepare_failed(uint8_t reason);
 static RtuSession session;
 static uint8_t request[256], response[256];
 static unsigned request_size,response_size,sent;
@@ -81,7 +88,7 @@ static int receive(void *packet)
 static int ota_receive(void *packet)
 {
     const rf_packet_att_write_t *p=packet;
-    if (p->l2capLen<5 || (!ble_updating && !update_layout())) return 0;
+    if (p->l2capLen<5 || p->l2capLen>D008_ATT_MTU || (!ble_updating && !update_layout())) return 0;
     const u8 *v=(const u8 *)&p->value;
     unsigned cmd=v[0]|((unsigned)v[1]<<8);
     if (cmd==CMD_OTA_START || cmd==CMD_OTA_START_EXT) {
@@ -89,12 +96,20 @@ static int ota_receive(void *packet)
         if ((unsigned)p->l2capLen!=expected+3) return 0;
         if (ble_updating || ota_stage!=OTA_IDLE) return 0;
         memcpy(ota_start_request.bytes,p,__builtin_offsetof(rf_packet_att_write_t,value)+expected);
+        ota_early_count=0;
         ota_stage=OTA_START_QUEUED;
         /* OTA 优先，丢弃未完成的普通事务，释放 RTU 写者。 */
         rtu_reset(&session); request_size=response_size=sent=0;
         return 0;
     }
-    return ota_stage==OTA_IDLE ? otaWrite(packet) : 0;
+    if (ota_stage==OTA_IDLE) return otaWrite(packet);
+    if (ota_early_count>=sizeof(ota_early)/sizeof(ota_early[0])) {
+        ota_prepare_failed(OTA_FLOW_ERR);
+        return 0;
+    }
+    memcpy(ota_early[ota_early_count++].bytes,p,
+           __builtin_offsetof(rf_packet_att_write_t,value)+p->l2capLen-3);
+    return 0;
 }
 #define A(n,perm,id,val) {n,perm,sizeof(id),sizeof(val),(u8 *)&id,(u8 *)&val}
 static const attribute_t attrs[]={
@@ -131,6 +146,7 @@ static void ota_result(int result)
 static void ota_prepare_failed(uint8_t reason)
 {
     ota_stage=OTA_IDLE;
+    ota_early_count=0;
     device_release_ota();
     if ((ota_ccc[0]&1) && blc_ll_getCurrentState()==BLS_LINK_STATE_CONN) {
         ota_result_t result={CMD_OTA_RESULT,reason,0};
@@ -156,7 +172,8 @@ static void ota_checkpoint_poll(uint32_t ms)
     if (ota_stage!=OTA_SAVING) return;
     if (!connected) {ota_prepare_failed(OTA_FLOW_ERR);return;}
 
-    if (ms-ota_prepare_ms<OTA_PREPARE_MS) {
+    /* Android Legacy START 后仅等待 50 ms；首包一到即结束尽力保存。 */
+    if (!ota_early_count && ms-ota_prepare_ms<OTA_PREPARE_MS) {
         if (ms-ota_attempt_ms<OTA_SAVE_RETRY_MS) return;
         SaveStep result=device_checkpoint(&ota_soc_saved);
         if (result==SAVE_MORE) return;
@@ -165,8 +182,10 @@ static void ota_checkpoint_poll(uint32_t ms)
         /* 保存失败不作为 OTA 门禁。 */
     }
     ota_stage=OTA_IDLE;
-    device_prepare_ota();
     otaWrite(&ota_start_request.packet);
+    for (unsigned i=0;i<ota_early_count && ble_updating;++i)
+        otaWrite(&ota_early[i].packet);
+    ota_early_count=0;
     device_release_ota();
 }
 
@@ -175,6 +194,7 @@ static void disconnected(u8 event,u8 *data,int n)
     (void)event; (void)data; (void)n;
     rtu_reset(&session); request_size=response_size=sent=0;
     /* SDK 断链后还要写启动标志或清理目标槽。OTA 活动态和 Flash 锁由 SDK 收尾。 */
+    ota_early_count=0;
     if (ota_stage!=OTA_IDLE) {
         ota_stage=OTA_IDLE;
         device_release_ota();

@@ -19,6 +19,7 @@ typedef struct {
 } AfeSafety;
 AfeSafety afe_safety(const Sample *sample,uint32_t ms,bool load_removed);
 void afe_reset_safety(void);
+AfeResult afe_ota_heartbeat(void);
 bool afe_current_conversion(void); /* 驱动诊断/测试，应用层不使用。 */
 static inline void afe_plan_outputs(Outputs *o,AfeSafety safety)
 {

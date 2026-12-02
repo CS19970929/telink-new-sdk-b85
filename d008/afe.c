@@ -243,8 +243,9 @@ AfeSafety afe_safety(const Sample *s,uint32_t ms,bool load_removed)
     AfeSafety result={0};
     if (!cc2_seen || ms-cc2_ms>SAFETY_CC2_MS) {load_seen=false;return result;}
     result.automatic=true;
-    if (s->calibrated_ma>REVERSE_MA) result.reverse=CHARGE;
-    else if (s->calibrated_ma<-REVERSE_MA) result.reverse=DISCHARGE;
+    int32_t reverse_ma=zero_degraded?ZERO_MAX_MA:REVERSE_MA;
+    if (s->calibrated_ma>reverse_ma) result.reverse=CHARGE;
+    else if (s->calibrated_ma<-reverse_ma) result.reverse=DISCHARGE;
     if (load_removed && !(s->fet&DISCHARGE) && !result.reverse) {
         if (!load_seen) {load_seen=true;load_ms=ms;}
     } else load_seen=false;
@@ -256,6 +257,21 @@ AfeSafety afe_safety(const Sample *s,uint32_t ms,bool load_removed)
 }
 
 bool afe_current_conversion(void) {return cc2_new;}
+
+AfeResult afe_ota_heartbeat(void)
+{
+    uint8_t watchdog,fet;
+    if (!dvc_read(WDT_REG,&watchdog,1) || !afe_read_fets(&fet)) return AFE_ERROR;
+    if ((watchdog&WDT_MASK)!=WDT_CONFIG) {
+        if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
+        if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
+    }
+    if (fet) {
+        if (!afe_read_fets(&fet)) return AFE_ERROR;
+        if (fet) return AFE_UNSAFE;
+    }
+    return AFE_OK;
+}
 
 static AfeResult read_sample(const Config *c, uint32_t ms, Sample *out)
 {

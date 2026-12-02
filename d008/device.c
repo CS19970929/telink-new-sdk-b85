@@ -8,7 +8,6 @@
 #include "dvc_bus.h"
 #include "update_policy.h"
 #include <string.h>
-#include <stddef.h>
 
 Device device;
 static enum { SETUP, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
@@ -65,7 +64,7 @@ static void load_config(void)
     bool changed=state!=STORE_VALID;
     /* 产品装配以固件为准，无需人为提高默认更新编号。保留 SN/生产校准。 */
     if (updated.cells!=defaults.cells || updated.nmc!=defaults.nmc) {
-        memcpy(&updated,&defaults,offsetof(Config,offset_ma));
+        memcpy(&updated,&defaults,__builtin_offsetof(Config,offset_ma));
         changed=true;
     }
     changed|=config_apply_defaults(&updated,&defaults,D008_DEFAULTS_ID);
@@ -210,12 +209,14 @@ static void silence(uint32_t ms)
     afe_reset_safety(); control_gap(&device.control);
     device.control.balance=0;
     mode=QUIET; quiet_ms=ms; afe_fail_count=0;
+    history_observe(control_third(&device.control)|(1u<<13)|(device.storage_fault?(1u<<14):0),ms);
 }
 
 static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 {
     uint8_t keep=((allowed&CHARGE)?0x03u:0u) | ((allowed&DISCHARGE)?0x0cu:0u);
     uint8_t drive=device.outputs.drive & keep & ~device.outputs.reverse_modes;
+    if (drive==device.outputs.drive && !(device.sample.fet&~allowed)) return true;
     if (!afe_set_mos(drive) || !afe_read_fets(&device.sample.fet) ||
         (!(drive&2u) && (device.sample.fet&CHARGE)) ||
         (!(drive&8u) && (device.sample.fet&DISCHARGE))) {
@@ -274,8 +275,10 @@ void device_release_ota(void)
 {
     ota_holding=false;
     control_gap(&device.control);
+    afe_reset_safety();
     sleep_tracking=0;
     soc_resting=false;
+    device.soc.pending_endpoint=device.soc.direction=0;
 }
 
 static void finish_powerdown(void)
@@ -507,21 +510,43 @@ static void sample_failed(uint32_t ms,bool confirmed)
         silence(ms);
         return;
     }
-    if (device.outputs.reverse_modes) {
-        uint8_t drive=device.outputs.drive & ~device.outputs.reverse_modes;
+    uint8_t forced_reverse=device.outputs.reverse_modes &
+        (((device.outputs.drive&3u)==3u?3u:0u)|((device.outputs.drive&12u)==12u?12u:0u));
+    if (forced_reverse) {
+        uint8_t drive=device.outputs.drive & ~forced_reverse;
         /* 这是撤销保护侧临时放行，不是撤销正常充放电许可。 */
         if (!afe_set_mos(drive) || !afe_read_fets(&device.sample.fet) ||
             (!(drive&2u) && (device.sample.fet&CHARGE)) ||
             (!(drive&8u) && (device.sample.fet&DISCHARGE))) {silence(ms);return;}
         device.outputs.drive=drive;
-        device.outputs.reverse_modes=0;
+        device.outputs.reverse_modes&=~forced_reverse;
     }
+}
+
+void device_cycle_gap(void)
+{
+    control_gap(&device.control);
+    afe_reset_safety();
+    sleep_tracking=0;
+    soc_resting=false;
+    device.soc.pending_endpoint=device.soc.direction=0;
 }
 
 void device_measure(uint32_t ms)
 {
     Device *d=&device;
-    if (mode!=SAMPLING || update_active()) return;
+    if (mode!=SAMPLING) return;
+    if (ota_in_progress()) {
+        /* 升级中不积分、不改业务参数；健康 AFE 保持 WDT 通信，失联不阻断 OTA。 */
+        if (d->outputs.drive || d->sample.fet) {
+            if (!afe_confirm_off(ms)) {silence(ms);return;}
+            d->outputs=(Outputs){0};d->sample.fet=0;
+        }
+        AfeResult heartbeat=afe_ota_heartbeat();
+        if (heartbeat==AFE_UNSAFE || (heartbeat!=AFE_OK && ++afe_fail_count>=AFE_FAIL_LIMIT)) silence(ms);
+        else if (heartbeat==AFE_OK) afe_fail_count=0;
+        return;
+    }
     Sample next={0};
     AfeResult result=afe_sample(&d->config,ms,&next);
     d->control.hw_faults|=next.alarms&(COV|CUV|OCD|OCC|SCD);
@@ -574,7 +599,7 @@ void device_measure(uint32_t ms)
         goto observe;
     }
     if (!mos_ok) {
-        sample_failed(ms,closing || !out.drive);
+        sample_failed(ms,closing || (d->sample.fet&forced_off));
         if (mode!=SAMPLING) goto observe;
     } else {
         uint8_t remaining;
