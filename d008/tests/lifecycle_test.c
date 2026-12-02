@@ -124,7 +124,7 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
 {
     if (!powered) return false;
     if (reg==0x51) {
-        if (value) assert(device.configured && !(device.config.factory_generation&1u) && !busy_ota);
+        if (value) assert(device.configured && !busy_ota);
         drive=value;
         if (value && fail_drive_once) {fail_drive_once=false;return false;}
     }

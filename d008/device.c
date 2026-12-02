@@ -29,9 +29,7 @@ static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
 static void powerdown(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
-enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_MS = 500 };
-static uint32_t last_sample_ms, last_current_ms;
-static bool current_seen;
+enum { COMMAND_REPLY_MS = 500 };
 static bool soc_init_pending;
 static uint32_t soc_retry_ms, soc_rest_ms;
 static bool soc_resting;
@@ -46,7 +44,8 @@ static bool ota_in_progress(void)
 static void begin_setup(bool recalibrate)
 {
     mode=SETUP; device.valid=device.sample_readable=device.hw_applied=false; config_holding=false;
-    current_seen=soc_resting=false;
+    soc_resting=false;
+    afe_reset_safety();
     afe_fail_count=0;
     sleep_tracking=0;
     control_gap(&device.control);
@@ -90,7 +89,8 @@ void device_init(void)
     StoreResult state=store_open(SOC_DATA,&saved,sizeof(saved));
     soc_init_pending=state!=STORE_VALID || !soc_restore(&device.soc,&device.config,&saved);
     if (!soc_init_pending && saved.capacity_dah!=device.config.capacity_dah) soc_init_pending=true;
-    if (state==STORE_IO_ERROR || store_open_log()==STORE_IO_ERROR) device.storage_fault=true;
+    StoreResult log=store_open_log();
+    if (state==STORE_IO_ERROR || log==STORE_IO_ERROR) device.storage_fault=true;
     history_note(1,0);
     space_pending=true;
     gpio_write(GPIO_PD7,1); dvc_bus_init();
@@ -207,22 +207,16 @@ static void silence(uint32_t ms)
     device.valid=device.sample_readable=device.hw_applied=false; device.afe_fault=true;
     config_holding=false;
     device.outputs=(Outputs){0};
-    current_seen=false; control_gap(&device.control);
+    afe_reset_safety(); control_gap(&device.control);
     device.control.balance=0;
     mode=QUIET; quiet_ms=ms; afe_fail_count=0;
-}
-
-static bool current_qualified(uint32_t ms)
-{
-    /* 正常 CC2 转换慢于 MCU 采样周期。允许短暂复用，失败或超龄即撤销。 */
-    return current_seen && ms-last_current_ms <= CURRENT_MAX_AGE_MS;
 }
 
 static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 {
     uint8_t keep=((allowed&CHARGE)?0x03u:0u) | ((allowed&DISCHARGE)?0x0cu:0u);
     uint8_t drive=device.outputs.drive & keep & ~device.outputs.reverse_modes;
-    if (!afe_outputs(drive,0,ms) || !afe_read_fets(&device.sample.fet) ||
+    if (!afe_set_mos(drive) || !afe_read_fets(&device.sample.fet) ||
         (!(drive&2u) && (device.sample.fet&CHARGE)) ||
         (!(drive&8u) && (device.sample.fet&DISCHARGE))) {
         silence(ms);
@@ -230,15 +224,16 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
     }
     device.outputs.drive=drive;
     device.outputs.reverse_modes=0;
-    device.outputs.balance=0;
+    if (afe_set_balance(0,ms)) device.outputs.balance=0;
     return true;
 }
 
 bool device_refresh_hw(void)
 {
     if (mode!=SAMPLING || !device.configured || !device.hw_applied || update_active()) return false;
-    /* 查询失败不触发关断。周期采样独立判断 AFE 失效。 */
-    return afe_read_profile(&device.config,&device.hw_profile);
+    AfeResult result=afe_verify_profile(&device.config,&device.hw_profile);
+    if (result==AFE_UNSAFE) {device.hw_error=4;silence(service_ms);}
+    return result==AFE_OK;
 }
 
 bool device_busy(void)
@@ -504,7 +499,8 @@ static void powerdown(uint32_t ms)
 static void sample_failed(uint32_t ms,bool confirmed)
 {
     control_gap(&device.control);
-    current_seen=soc_resting=false;
+    soc_resting=false;
+    afe_reset_safety();
     sleep_tracking=0;
     device.valid=false;
     if (confirmed || ++afe_fail_count>=AFE_FAIL_LIMIT) {
@@ -514,7 +510,9 @@ static void sample_failed(uint32_t ms,bool confirmed)
     if (device.outputs.reverse_modes) {
         uint8_t drive=device.outputs.drive & ~device.outputs.reverse_modes;
         /* 这是撤销保护侧临时放行，不是撤销正常充放电许可。 */
-        if (!afe_set_mos(drive)) {silence(ms);return;}
+        if (!afe_set_mos(drive) || !afe_read_fets(&device.sample.fet) ||
+            (!(drive&2u) && (device.sample.fet&CHARGE)) ||
+            (!(drive&8u) && (device.sample.fet&DISCHARGE))) {silence(ms);return;}
         device.outputs.drive=drive;
         device.outputs.reverse_modes=0;
     }
@@ -554,17 +552,17 @@ void device_measure(uint32_t ms)
     }
     d->sample=next;
     d->sample_readable=true;
-    last_sample_ms=ms;
     d->sample_tick_32k=pm_get_32k_tick();
-    if (next.current_fresh) {last_current_ms=ms;current_seen=true;}
     d->valid=true;
     if (!d->configured) {
         if (next.fet && !afe_confirm_off(ms)) silence(ms);
         return;
     }
 
+    AfeSafety safety=afe_safety(&next,ms,gpio_read(GPIO_PB1)!=0);
     Outputs out=control_sample(&d->control,&d->config,&next,ms,
-        (ota_in_progress() || config_holding)?0:d->allowed,current_qualified(ms),gpio_read(GPIO_PB1)!=0);
+        (ota_in_progress() || config_holding)?0:d->allowed,safety.oc_release);
+    afe_plan_outputs(&out,safety);
     bool changing=d->outputs.drive!=out.drive;
     bool closing=(d->outputs.drive & ~out.drive)!=0;
     unsigned forced_off=(!(out.drive&2u)?CHARGE:0) | (!(out.drive&8u)?DISCHARGE:0);
@@ -635,24 +633,13 @@ observe:
 
 bool device_set_allowed(uint8_t allowed,uint32_t ms)
 {
-    if (ota_in_progress() || mode>=SHUTDOWN_SAVE || allowed>(CHARGE|DISCHARGE) || (allowed && (!device.configured))) return false;
+    if (ota_in_progress() || mode>=SHUTDOWN_SAVE || allowed>(CHARGE|DISCHARGE) ||
+        (allowed && !device.configured)) return false;
     uint8_t previous=device.allowed;
     if (allowed==previous) return true;
-    bool fresh=mode==SAMPLING && device.valid && ms-last_sample_ms<=OUTPUT_SAMPLE_MAX_AGE_MS &&
-        current_qualified(ms);
-    if ((allowed & ~previous) && (!fresh || config_holding)) return false;
-    /* 关闭请求即使没有新样本也生效。静默期保存请求，保持总线关闭。 */
     device.allowed=allowed;
-    if (!fresh || config_holding) return mode!=SAMPLING || revoke_outputs(allowed,ms);
-    Outputs next=control_sample(&device.control,&device.config,&device.sample,ms,allowed,
-                                true,gpio_read(GPIO_PB1)!=0);
-    if (!afe_outputs(next.drive,next.balance,ms) || !afe_read_fets(&device.sample.fet) ||
-        (!(next.drive&2u) && (device.sample.fet&CHARGE)) ||
-        (!(next.drive&8u) && (device.sample.fet&DISCHARGE))) {
-        device.allowed &= previous;
-        silence(ms);
-        return false;
-    }
-    device.outputs=next;
+    /* 开启只更新许可，必须等下一次完整采样和保护判断；关闭立即执行。 */
+    if ((previous&~allowed) && mode==SAMPLING)
+        return revoke_outputs(allowed,ms);
     return true;
 }

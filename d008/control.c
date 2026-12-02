@@ -1,12 +1,11 @@
 #include "control.h"
 
 #define BIT_OF(i) (1u << (i))
-enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
+enum { HW_ALARMS = COV|CUV|OCD|OCC|SCD };
 
 void control_gap(Control *p)
 {
     p->pending[0]=p->pending[1]=p->pending[2]=0;
-    p->load_seen=false;
     p->voltage_recovering=0;
 }
 
@@ -27,13 +26,12 @@ uint16_t control_third(const Control *p)
 }
 
 static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW],
-                         unsigned measured,unsigned recoverable,uint32_t ms)
+                         unsigned recoverable,uint32_t ms)
 {
     /* Control 在目标上可能未按半字对齐，先更新栈上的保护位再按成员写回。 */
     uint16_t flags[3]={p->alarm[0],p->alarm[1],p->latched};
     for (unsigned i=0;i<SOC_LOW;++i) {
         const unsigned bit=BIT_OF(i);
-        if (!(measured&bit)) continue;
         const Limit *limits=&c->sw[i];
         bool low=limit_low(i);
         const uint16_t threshold[]={limits->alarm1,limits->alarm2,limits->trip};
@@ -57,21 +55,8 @@ static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW]
     p->latched=flags[2];
 }
 
-void control_partial_voltage(Control *p,const Config *c,const Sample *s,uint32_t ms)
-{
-    const unsigned pack=BIT_OF(PACK_OV)|BIT_OF(PACK_UV);
-    unsigned measured=(s->sum_mv?pack:0) | (s->cells_valid?BIT_OF(OV)|BIT_OF(UV):0);
-    for (unsigned level=0;level<3;++level) p->pending[level]&=measured;
-    p->alarm[0]&=measured;
-    p->alarm[1]&=measured;
-    const int32_t values[SOC_LOW]={s->max_mv,s->min_mv,s->sum_mv/10u,s->sum_mv/10u};
-    /* 已测到的越界电芯可触发保护。恢复单体保护须重新取得完整采样。 */
-    p->hw_faults|=s->alarms & HW_ALARMS;
-    check_limits(p,c,values,measured,pack,ms);
-}
-
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
-                       uint8_t allowed, bool current_qualified, bool load_removed)
+                       uint8_t allowed, uint8_t oc_release)
 {
     Outputs out = {0};
     uint16_t cold = s->temp_x10[NTC_BAT1], hot = s->temp_x10[NTC_BAT2];
@@ -82,18 +67,10 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     };
     p->hw_faults |= s->alarms & HW_ALARMS;
     uint8_t alarms = s->alarms | p->hw_faults;
-    bool reverse_charge = current_qualified && s->calibrated_ma < -REVERSE_MA;
-    bool reverse_discharge = current_qualified && s->calibrated_ma > REVERSE_MA;
-    if (load_removed && current_qualified && !(s->fet & DISCHARGE) &&
-        !reverse_charge && !reverse_discharge) {
-        if (!p->load_seen) {p->load_seen = true; p->load_since = ms;}
-    } else p->load_seen = false;
-    bool released = p->load_seen && ms-p->load_since >= LOAD_RELEASE_MS;
-    bool current_fresh = current_qualified && s->current_fresh;
     unsigned recoverable=~(BIT_OF(CHARGE_OC)|BIT_OF(DISCHARGE_OC));
-    if (current_fresh && reverse_discharge) recoverable|=BIT_OF(CHARGE_OC);
-    if (current_fresh && (released || reverse_charge)) recoverable|=BIT_OF(DISCHARGE_OC);
-    check_limits(p,c,value,BIT_OF(SOC_LOW)-1,recoverable,ms);
+    if (oc_release&CHARGE) recoverable|=BIT_OF(CHARGE_OC);
+    if (oc_release&DISCHARGE) recoverable|=BIT_OF(DISCHARGE_OC);
+    check_limits(p,c,value,recoverable,ms);
     const uint8_t voltage_flags[]={COV,CUV};
     const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
     const uint16_t recover_ms[]={c->hw_ov_release_ms,c->hw_uv_release_ms};
@@ -108,8 +85,8 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
             if (ms-p->voltage_since[i]>=recover_ms[i]) out.ack|=flag;
         }
     }
-    if (current_fresh && (reverse_charge || released)) out.ack |= OCD|SCD;
-    if (current_fresh && reverse_discharge) out.ack |= OCC;
+    if (oc_release&DISCHARGE) out.ack|=OCD|SCD;
+    if (oc_release&CHARGE) out.ack|=OCC;
     out.ack &= alarms;
     out.full_trip = (alarms & COV) || (p->latched & (BIT_OF(OV)|BIT_OF(PACK_OV)));
     out.empty_trip = (alarms & CUV) || (p->latched & (BIT_OF(UV)|BIT_OF(PACK_UV)));
@@ -123,15 +100,9 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     bool chg = (allowed & CHARGE) && !(p->latched & charge_faults) && !(alarms & (OCC|COV));
     bool dsg = (allowed & DISCHARGE) && !(p->latched & discharge_faults) && !(alarms & (OCD|CUV));
 
-    if (!common && (chg || dsg)) {
-        /* 单侧保护可用 AFE 自主续流。上位机单关须有有效反向电流才放行。 */
-        bool auto_charge = current_qualified && (allowed & CHARGE);
-        bool auto_discharge = current_qualified && (allowed & DISCHARGE);
-        unsigned cm = chg || reverse_discharge ? 3u : (auto_charge ? 2u : 0u);
-        unsigned dm = dsg || reverse_charge ? 3u : (auto_discharge ? 2u : 0u);
-        out.drive = (dm << 2) | cm;
-        out.reverse_modes = ((cm && !chg) ? 0x03u : 0u) | ((dm && !dsg) ? 0x0cu : 0u);
-    }
+    out.user_allowed=allowed;
+    out.normal_allowed=common?0:((chg?CHARGE:0)|(dsg?DISCHARGE:0));
+    out.force_off=common || !out.normal_allowed;
 
     if (hot >= 1000 || s->temp_x10[NTC_MOS] >= 1000) p->balance_hot = true;
     if (hot <= 900 && s->temp_x10[NTC_MOS] <= 900) p->balance_hot = false;

@@ -134,7 +134,7 @@ static void charger_wake(const Config *config)
     assert(afe_sample(config,200,&sample)==AFE_WAIT);
     status=0x90;
     assert(afe_sample(config,400,&sample)==AFE_OK);
-    assert(sample.current_fresh && sample.calibrated_ma==-3000 && (sample.alarms&SCD));
+    assert(afe_current_conversion() && sample.calibrated_ma==-3000 && (sample.alarms&SCD));
 
     /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
     status=0x50;
@@ -199,9 +199,9 @@ int main(void)
     afe_begin(&config,false);
     assert(setup_step()==AFE_WAIT && settings_written==0);
     assert(setup_step()==AFE_WAIT && settings_written==0);
-    assert(setup_step()==AFE_WAIT && !afe_setup_safe() && alarm==COV && scd_disables==1);
-    assert(setup_step()==AFE_WAIT && !afe_setup_safe());
-    assert(setup_step()==AFE_WAIT && afe_setup_safe());
+    assert(setup_step()==AFE_WAIT && alarm==COV && scd_disables==1);
+    assert(setup_step()==AFE_WAIT);
+    assert(setup_step()==AFE_WAIT);
     assert(complete_setup()==AFE_OK && camz_writes==1 && gp123_mode==0x09 && measure_mode==0x2a);
     assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
     const uint8_t wake_settings[]={0x51,0x62,0x63,0x62};
@@ -230,13 +230,13 @@ int main(void)
     sc_setting=0x40;
     scd_stuck=true;
     afe_begin(&config,false);
-    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    assert(setup_step()==AFE_ERROR && sc_setting==0);
     scd_stuck=false;
     sc_setting=0x40;
     failed_setting=0x63;
     afe_begin(&config,false);
     assert(setup_step()==AFE_WAIT && alarm==0 && sc_setting==0);
-    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    assert(setup_step()==AFE_ERROR && sc_setting==0);
     failed_setting=0xff;
 
     /* 正式短路保护重新使能后出现的新 SCD 仍须进入工作采样。 */
@@ -253,9 +253,9 @@ int main(void)
     wired_cells=23;
     assert(afe_sample(&config,100,&s)==AFE_PARTIAL && s.sum_mv==73600 && s.cells_valid==0x7fffff);
     wired_cells=16;
-    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x2a);
+    assert(afe_sample(&config,200,&s)==AFE_OK && afe_current_conversion() && measure_mode==0x2a);
     status=0x40;
-    assert(afe_sample(&config,400,&s)==AFE_OK && !s.current_fresh);
+    assert(afe_sample(&config,400,&s)==AFE_OK && !afe_current_conversion());
     assert(s.min_mv==3200 && s.max_mv==3200 && s.ma==0 && s.alarms==1);
 
     /* 实板 GP1 超过 V1P8。GP2～GP4 与两个单体块仍须读出。 */

@@ -17,6 +17,9 @@ static bool drive_known, balance_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 static bool zero_checked, zero_degraded;
+static bool cc2_seen, cc2_new, load_seen;
+static uint32_t cc2_ms, load_ms;
+enum { REVERSE_MA=320, SAFETY_CC2_MS=400, LOAD_RELEASE_MS=1000 };
 static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
 static uint32_t zero_started_ms, zero_poll_ms;
 static int32_t zero_first_ma;
@@ -63,17 +66,29 @@ static AfeProfile protection_encode(const Config *c)
     };
 }
 
-bool afe_read_profile(const Config *c,AfeProfile *out)
+static AfeResult read_profile(const Config *c,AfeProfile *out)
 {
     AfeProfile actual, expected=protection_encode(c);
     if (!dvc_read(0x59,actual.current,sizeof(actual.current)) ||
-        !dvc_read(0x70,actual.voltage,sizeof(actual.voltage))) return false;
+        !dvc_read(0x70,actual.voltage,sizeof(actual.voltage))) return AFE_ERROR;
     const uint8_t masks[]={255,255,255,255,0,0x7f,0x7f,255,255,0x7f,255};
     for (unsigned i=0;i<sizeof(masks);++i)
-        if ((actual.current[i]^expected.current[i])&masks[i]) return false;
-    if (memcmp(actual.voltage,expected.voltage,sizeof(actual.voltage))) return false;
+        if ((actual.current[i]^expected.current[i])&masks[i]) return AFE_UNSAFE;
+    if (memcmp(actual.voltage,expected.voltage,sizeof(actual.voltage))) return AFE_UNSAFE;
     *out=actual;
-    return true;
+    return AFE_OK;
+}
+
+AfeResult afe_verify_profile(const Config *c,AfeProfile *out)
+{
+    AfeResult result=read_profile(c,out);
+    /* 只有两次有效回读都证明配置不匹配才确认硬件失效。 */
+    return result==AFE_UNSAFE?read_profile(c,out):result;
+}
+
+bool afe_read_profile(const Config *c,AfeProfile *out)
+{
+    return afe_verify_profile(c,out)==AFE_OK;
 }
 
 static int32_t raw_current(const uint8_t *header)
@@ -126,7 +141,7 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
     if (zero_stage==ZERO_BEFORE) {
         /* 双 MOS 关闭且新 CC2 无明显电流，才允许芯片执行一次 CAMZ。 */
         if (!dvc_read(0x55,&ctrl,1) || (ctrl&0x88)!=0x88) return AFE_ERROR;
-        if (ctrl&1u) return AFE_WAIT;
+        if (ctrl&1u) {zero_stage=ZERO_CAMZ;zero_started_ms=ms;return AFE_WAIT;}
         ctrl|=1u;
         if (!dvc_write(0x55,&ctrl,1)) return AFE_ERROR;
         zero_started_ms=ms;
@@ -144,6 +159,7 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 void afe_begin(const Config *config,bool recalibrate)
 {
     setup = config; setup_index = 0; seen = progress = 0;
+    afe_reset_safety();
     startup = (DvcStartup){0};
     activity_started = drive_known = balance_known = false;
     zero_stage=ZERO_IDLE;
@@ -217,13 +233,31 @@ AfeResult afe_setup_step(uint32_t ms)
     return AFE_OK;
 }
 
-bool afe_setup_safe(void)
+void afe_reset_safety(void)
 {
-    /* 输出已核验关闭，0x63 / 0x62 已写入并读回正式短路参数。 */
-    return setup_index>=3;
+    cc2_seen=cc2_new=load_seen=false;
 }
 
-AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
+AfeSafety afe_safety(const Sample *s,uint32_t ms,bool load_removed)
+{
+    AfeSafety result={0};
+    if (!cc2_seen || ms-cc2_ms>SAFETY_CC2_MS) {load_seen=false;return result;}
+    result.automatic=true;
+    if (s->calibrated_ma>REVERSE_MA) result.reverse=CHARGE;
+    else if (s->calibrated_ma<-REVERSE_MA) result.reverse=DISCHARGE;
+    if (load_removed && !(s->fet&DISCHARGE) && !result.reverse) {
+        if (!load_seen) {load_seen=true;load_ms=ms;}
+    } else load_seen=false;
+    if (cc2_new) {
+        result.oc_release=result.reverse;
+        if (load_seen && ms-load_ms>=LOAD_RELEASE_MS) result.oc_release|=DISCHARGE;
+    }
+    return result;
+}
+
+bool afe_current_conversion(void) {return cc2_new;}
+
+static AfeResult read_sample(const Config *c, uint32_t ms, Sample *out)
 {
     uint8_t header[9], therm[10], cells[16]; /* ALARM 至 VTP，包含 CC2 与 MOS 回读。 */
     Sample next = {0};
@@ -251,7 +285,7 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
         if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i])) return AFE_ERROR;
     next.alarms = header[0];
     next.fet = header[6] & 3;
-    next.current_fresh = (flags & CC2_DONE) != 0;
+    cc2_new=(flags&CC2_DONE)!=0;
     next.raw_ma=raw_current(header);
     next.calibrated_ma=calibrated_current(c,next.raw_ma);
     next.ma=next.calibrated_ma;
@@ -281,6 +315,15 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     }
     *out = next;
     return complete?AFE_OK:AFE_PARTIAL;
+}
+
+AfeResult afe_sample(const Config *c,uint32_t ms,Sample *out)
+{
+    cc2_new=false;
+    AfeResult result=read_sample(c,ms,out);
+    if (result!=AFE_OK) afe_reset_safety();
+    else if (cc2_new) {cc2_seen=true;cc2_ms=ms;}
+    return result;
 }
 
 bool afe_set_mos(uint8_t drive)
