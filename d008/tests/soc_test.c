@@ -4,7 +4,7 @@
 
 static void sample_at(Soc *p,const Config *c,const Sample *s,const Outputs *o,bool valid,uint32_t ms)
 {
-    soc_sample(p,c,s,o,valid,valid,ms*TICKS_PER_MS,ms);
+    soc_sample(p,c,s,o,valid,ms);
 }
 
 static void voltage_endpoints(const Config *c)
@@ -56,7 +56,7 @@ static void voltage_edges(const Config *c)
     assert(soc_percent(&p,c)==100 && p.state.percent==40);
     s.ma=200;
     for (unsigned ms=600;ms<=2400;ms+=200) sample_at(&p,c,&s,&trip,true,t+ms);
-    assert(p.state.percent==40 && !p.endpoint && p.state.remaining_uas<(int64_t)c->capacity_dah*360000000);
+    assert(p.state.percent>40 && !p.endpoint && p.state.remaining_uas<(int64_t)c->capacity_dah*360000000);
 
     soc_manual(&p,c,40,0);
     s.ma=200;
@@ -65,12 +65,13 @@ static void voltage_edges(const Config *c)
     trip.empty_trip=true;
     s.ma=0;
     sample_at(&p,c,&s,&trip,true,200);
-    assert(!p.state.remaining_uas);
+    assert(!p.state.remaining_uas && p.state.percent==0);
     s.ma=-200;
     for (unsigned ms=400;ms<=2400;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
-    assert(p.state.percent==40 && !p.endpoint && p.state.remaining_uas>0);
+    assert(p.state.percent<=1 && !p.endpoint && p.state.remaining_uas>0);
 
     soc_manual(&p,c,50,0);
+    trip.empty_trip=false;
     s.ma=-1000; s.max_mv=c->full_mv;
     sample_at(&p,c,&s,&trip,true,0);
     s.max_mv=c->full_mv-1;
@@ -126,16 +127,23 @@ int main(void)
     assert(soc_cycles(&p,&c)==0 && p.state.percent==60);
     const Sample s={.min_mv=3200,.max_mv=3200,.sum_mv=51200,.ma=1000};
     const Outputs o={0};
-    soc_sample(&p,&c,&s,&o,true,true,0,0);
+    int64_t start=p.state.remaining_uas;
+    soc_sample(&p,&c,&s,&o,true,0);
+    assert(p.discharged_uas==200000 && p.state.remaining_uas==start-200000);
     Sample charging=s; charging.ma=-1000;
-    soc_sample(&p,&c,&charging,&o,true,true,TICKS_PER_MS*200,200);
-    assert(p.discharged_uas==50000);
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*400,400);
-    assert(p.discharged_uas==100000);
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*2400,2400);
-    assert(p.discharged_uas==100000);
+    soc_sample(&p,&c,&charging,&o,true,200);
+    assert(p.discharged_uas==200000 && p.state.remaining_uas==start);
+    soc_sample(&p,&c,&s,&o,true,400);
+    assert(p.discharged_uas==400000);
+    soc_sample(&p,&c,&s,&o,false,600);
+    assert(p.discharged_uas==400000);
+    soc_sample(&p,&c,&s,&o,true,2400);
+    assert(p.discharged_uas==600000); /* 跳过周期不补积分。 */
+    Sample tiny=s; tiny.ma=199;
+    soc_sample(&p,&c,&tiny,&o,true,2500);
+    assert(p.discharged_uas==600000);
     p.discharged_uas=UINT64_MAX-1;
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*2600,2600);
+    soc_sample(&p,&c,&s,&o,true,2600);
     assert(p.discharged_uas==UINT64_MAX && soc_cycles(&p,&c)==65534);
     c.capacity_dah=10000;
     soc_manual(&p,&c,100,2600);

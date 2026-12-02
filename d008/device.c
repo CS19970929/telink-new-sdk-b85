@@ -600,7 +600,7 @@ static void sample_failed(uint32_t ms,bool confirmed)
     }
 }
 
-void device_measure(uint32_t tick,uint32_t ms)
+void device_measure(uint32_t ms)
 {
     Device *d=&device;
     if (mode!=SAMPLING || update_active()) return;
@@ -629,7 +629,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         }
         sample_failed(ms,result==AFE_UNSAFE);
         if (d->configured && d->soc.initialized)
-            soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,false,false,tick,ms);
+            soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,false,ms);
         goto observe;
     }
     d->sample=next;
@@ -679,7 +679,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         }
     }
 
-    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,true,true,tick,ms);
+    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,true,ms);
     bool rest=d->sample.ma==0 && d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&
         d->sample.max_mv-d->sample.min_mv<=100 && !d->sample.alarms &&
         !(d->control.latched & ~(1u<<SOC_LOW));

@@ -1,5 +1,6 @@
 #include "soc.h"
 #include <stddef.h>
+#include "timing.h"
 
 static int64_t capacity(const Config *c)
 {
@@ -58,7 +59,6 @@ uint16_t soc_soh(const Soc *p,const Config *c)
 void soc_set_cycles(Soc *p,const Config *c,unsigned cycles)
 {
     p->discharged_uas=(uint64_t)capacity(c)*cycles;
-    p->discharge_remainder=0;
 }
 
 unsigned soc_estimate(const Config *c,const Sample *s)
@@ -93,30 +93,21 @@ unsigned soc_percent(const Soc *p,const Config *c)
 void soc_reset_endpoint(Soc *p)
 {
     p->endpoint=p->pending_endpoint=p->direction=0;
-    p->trip_known=false;
 }
 
-static void count_discharge(Soc *p,int32_t ma,uint32_t tick,bool valid)
+static void integrate(Soc *p,const Config *c,int32_t ma)
 {
-    uint32_t dt=tick-p->meter.last_tick;
-    if (!p->meter.started || !p->meter.last_valid || !valid || dt>MAX_MEASURED_GAP) return;
-    int32_t previous=p->meter.last_ma;
-    if (previous<=0 && ma<=0) return;
-    uint64_t area;
-    if (previous>=0 && ma>=0) area=((uint64_t)ma+(uint32_t)previous)*dt;
-    else {
-        /* 线性变化过零时只累计放电三角形，先除后乘以防溢出。 */
-        uint32_t positive=(uint32_t)(previous>0?previous:ma);
-        uint64_t span=(uint64_t)((int64_t)positive-(previous>0?ma:previous));
-        uint64_t scaled=(uint64_t)positive*dt;
-        uint64_t ticks=scaled/span;
-        area=ticks*positive+(scaled-ticks*span)*positive/span;
+    if (ma>-CURRENT_DEADBAND_MA && ma<CURRENT_DEADBAND_MA) ma=0;
+    int64_t delta=(int64_t)ma*BMS_PERIOD_MS;
+    const int64_t full=capacity(c);
+    p->state.remaining_uas-=delta;
+    if (p->state.remaining_uas>full) p->state.remaining_uas=full;
+    if (p->state.remaining_uas<0) p->state.remaining_uas=0;
+    if (delta>0) {
+        uint64_t amount=(uint64_t)delta;
+        if (amount>UINT64_MAX-p->discharged_uas) p->discharged_uas=UINT64_MAX;
+        else p->discharged_uas+=amount;
     }
-    area+=p->discharge_remainder;
-    uint64_t amount=area/(2u*TICKS_PER_MS);
-    p->discharge_remainder=area-amount*(2u*TICKS_PER_MS);
-    if (amount>UINT64_MAX-p->discharged_uas) p->discharged_uas=UINT64_MAX;
-    else p->discharged_uas+=amount;
 }
 
 void soc_manual(Soc *p, const Config *c, unsigned percent, uint32_t ms)
@@ -124,75 +115,70 @@ void soc_manual(Soc *p, const Config *c, unsigned percent, uint32_t ms)
     if (percent > 100) return;
     p->state.remaining_uas = capacity(c)/100 * percent;
     p->state.percent = percent; p->initialized = true;
-    p->meter = (Meter){0}; p->display_ms = ms;
+    p->display_ms = ms;
     soc_reset_endpoint(p);
 }
 
-void soc_sample(Soc *p, const Config *c, const Sample *s, const Outputs *o,
-                bool valid, bool voltage_valid, uint32_t tick, uint32_t ms)
+void soc_sample(Soc *p,const Config *c,const Sample *s,const Outputs *o,
+                bool valid,uint32_t ms)
 {
-    uint32_t missing;
-    if (!p->initialized) {
-        if (!valid || !voltage_valid) return;
-        soc_manual(p,c,soc_estimate(c,s),ms);
-        meter_sample(&p->meter,tick,s->ma,true,&missing);
-        p->previous_trips=(o->full_trip?SOC_FULL:0)|(o->empty_trip?SOC_EMPTY:0);
-        p->trip_known=true;
+    if (!valid) {
+        p->pending_endpoint=p->direction=0;
+        return;
+    }
+    if (!p->initialized) soc_manual(p,c,soc_estimate(c,s),ms);
+    integrate(p,c,s->ma);
+
+    unsigned direction=s->ma<=-CURRENT_DEADBAND_MA?SOC_FULL:
+        s->ma>=CURRENT_DEADBAND_MA?SOC_EMPTY:0;
+    if (direction) {
+        if (p->endpoint!=direction) p->endpoint=0;
+        p->direction=direction;
+        p->direction_ms=ms;
+    } else if (ms-p->direction_ms>RECENT_DIRECTION_MS) p->direction=0;
+
+    unsigned trips=(o->full_trip?SOC_FULL:0)|(o->empty_trip?SOC_EMPTY:0);
+    unsigned rising=trips&~p->previous_trips;
+    p->previous_trips=trips;
+    /* 仅真实过放保护新触发时归零；持续保护不能在恢复充电时反复清零。 */
+    if (rising&SOC_EMPTY) {
+        p->endpoint=SOC_EMPTY;
+        p->state.remaining_uas=0;
+        p->state.percent=0;
+        p->pending_endpoint=0;
+        p->display_ms=ms;
         return;
     }
 
-    count_discharge(p,s->ma,tick,valid);
-    int64_t delta=meter_sample(&p->meter,tick,s->ma,valid,&missing);
-    const int64_t full=capacity(c);
-    p->state.remaining_uas-=delta;
-    if (p->state.remaining_uas>full) {p->state.remaining_uas=full;p->meter.remainder=0;}
-    if (p->state.remaining_uas<0) {p->state.remaining_uas=0;p->meter.remainder=0;}
-
-    if (!valid || !voltage_valid || missing) {
-        p->pending_endpoint=p->direction=0;
-        p->trip_known=false;
+    unsigned candidate=direction?direction:p->pending_endpoint;
+    if (candidate==p->endpoint ||
+        (candidate==SOC_FULL && s->max_mv<c->full_mv) ||
+        (candidate==SOC_EMPTY && s->min_mv>c->empty_mv)) candidate=0;
+    if (candidate!=p->pending_endpoint) {
+        p->pending_endpoint=candidate;
+        p->edge_ms=ms;
     }
-    unsigned direction=valid ? (s->ma<0?SOC_FULL:s->ma>0?SOC_EMPTY:0) : 0;
-    if (direction && p->endpoint!=direction) p->endpoint=0;
-    if (valid && voltage_valid) {
-        if (direction) {
-            p->direction=direction;
-            p->direction_ms=ms;
-        } else if (ms-p->direction_ms>RECENT_DIRECTION_MS) p->direction=0;
-        unsigned trips=(o->full_trip?SOC_FULL:0)|(o->empty_trip?SOC_EMPTY:0);
-        unsigned rising=p->trip_known ? trips&~p->previous_trips : 0;
-        p->previous_trips=trips;
-        p->trip_known=true;
-
-        /* 归零只延续已开始的确认。新保护沿也可使用最近的实际方向。 */
-        unsigned candidate=direction?direction:(p->pending_endpoint==p->direction?p->direction:0);
-        if (candidate==p->endpoint || (candidate==SOC_FULL && s->max_mv<c->full_mv) ||
-            (candidate==SOC_EMPTY && s->min_mv>c->empty_mv)) candidate=0;
-        if (candidate!=p->pending_endpoint) {
-            p->pending_endpoint=candidate;
-            p->edge_ms=ms;
-        }
-        bool endpoint_confirmed=candidate && ms-p->edge_ms>=ENDPOINT_MS;
-        unsigned confirmed=endpoint_confirmed?candidate:(rising&p->direction);
-        if (confirmed && confirmed!=p->endpoint) {
-            p->endpoint=confirmed;
-            p->pending_endpoint=0;
-            p->state.remaining_uas=confirmed==SOC_FULL?full:0;
-            p->meter.remainder=0;
-            p->display_ms=ms;
-        }
+    bool full_trip=(rising&SOC_FULL) && p->direction==SOC_FULL;
+    unsigned confirmed=full_trip?SOC_FULL:
+        candidate && ms-p->edge_ms>=ENDPOINT_MS?candidate:0;
+    if (confirmed && confirmed!=p->endpoint) {
+        p->endpoint=confirmed;
+        p->pending_endpoint=0;
+        p->state.remaining_uas=confirmed==SOC_FULL?capacity(c):0;
+        p->display_ms=ms;
     }
 
     if (ms-p->display_ms<DISPLAY_STEP_MS) return;
     p->display_ms=ms;
     unsigned target=soc_percent(p,c);
-    if (p->endpoint) {
-        target=p->endpoint==SOC_FULL?100:0;
-        direction=p->endpoint;
-    } else {
+    if (p->endpoint) target=p->endpoint==SOC_FULL?100:0;
+    else {
         if (!target) target=1;
         if (target==100) target=99;
     }
-    if (direction==SOC_FULL && target>p->state.percent) ++p->state.percent;
-    if (direction==SOC_EMPTY && target<p->state.percent) --p->state.percent;
+    /* 已确认端点允许静置追赶；实际方向反转后在活动期平滑收敛，不永久卡住。 */
+    if (direction || p->endpoint) {
+        if (target>p->state.percent) ++p->state.percent;
+        else if (target<p->state.percent) --p->state.percent;
+    }
 }

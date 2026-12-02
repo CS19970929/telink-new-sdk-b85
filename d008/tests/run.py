@@ -6,11 +6,11 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"]
+LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "registers", "rtu", "afe"]
 CASES = {
-    "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
+    "timing": [], "soc": ["soc", "product"], "control": ["control", "product"],
     "afe": ["afe", "product"], "dvc_bus": ["dvc_bus"],
-    "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
+    "commands": ["rtu", "registers", "product", "soc", "control"], "wide": ["sdk/wide"],
     "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
     "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],

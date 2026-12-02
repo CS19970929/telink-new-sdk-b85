@@ -1,6 +1,5 @@
 #pragma once
 #include "control.h"
-#include "meter.h"
 typedef struct {
     int64_t remaining_uas;
     uint8_t percent;
@@ -15,11 +14,10 @@ typedef struct {
 } SocSnapshot;
 
 typedef struct {
-    Meter meter;
     SocState state;
     uint64_t discharged_uas;
-    uint32_t soc_id, cycle_id, factory_id, discharge_remainder;
-    bool initialized, trip_known;
+    uint32_t soc_id, cycle_id, factory_id;
+    bool initialized;
     uint8_t endpoint, pending_endpoint, direction, previous_trips;
     uint32_t direction_ms, edge_ms, display_ms;
 } Soc;
@@ -35,4 +33,4 @@ unsigned soc_percent(const Soc *soc,const Config *c);
 void soc_reset_endpoint(Soc *soc);
 void soc_manual(Soc *soc, const Config *c, unsigned percent, uint32_t ms);
 void soc_sample(Soc *soc, const Config *c, const Sample *s, const Outputs *output,
-                bool valid, bool voltage_valid, uint32_t tick, uint32_t ms);
+                bool valid, uint32_t ms);

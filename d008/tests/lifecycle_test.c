@@ -157,7 +157,7 @@ static void run_for(unsigned duration)
     uint32_t end=ms+duration;
     while (ms<end) {
         ms+=5;
-        if (!(ms%200)) device_measure(ms*TICKS_PER_MS,ms);
+        if (!(ms%200)) device_measure(ms);
         device_service(ms);
     }
 }
@@ -325,7 +325,7 @@ static void samples_for(unsigned duration)
 {
     for (unsigned elapsed=0;elapsed<duration;elapsed+=200) {
         ms+=200;
-        device_measure(ms*TICKS_PER_MS,ms);
+        device_measure(ms);
         device_service(ms);
     }
 }

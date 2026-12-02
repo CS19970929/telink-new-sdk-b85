@@ -132,7 +132,7 @@ def main():
     def tool(name):
         return str(tools / ("tc32-elf-" + name + (".exe" if os.name == "nt" else "")))
 
-    sources = [APP / "sdk/cstartup_825x.S", APP / "run.c", APP / "meter.c", APP / "sdk/wide.c",
+    sources = [APP / "sdk/cstartup_825x.S", APP / "run.c", APP / "sdk/wide.c",
                PATCH / "drivers/B85/clock.c"]
     for name in ("common/div_mod.S", "common/string.c", "common/utility.c",
                  "drivers/B85/analog.c", "drivers/B85/gpio.c", "drivers/B85/flash.c",
