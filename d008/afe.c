@@ -21,27 +21,28 @@ typedef enum {
     RUNTIME_OC1, RUNTIME_OC2, RUNTIME_FINISH
 } RuntimeStep;
 
-/* 两种运行期事件共用一个进度；冷启动不占用此状态。 */
-static struct {
+/* 冷启动局部使用同一配置顺序；运行中保留短步进以服务 BLE。 */
+typedef struct {
     InitConfig target;
     AfeProfile previous;
     DvcStartup startup;
     RuntimeStep step;
     bool valid, protection_only;
-} runtime;
+} Setup;
+static Setup runtime;
+static AfeResult setup_step(Setup *s);
 
 volatile uint8_t afe_error_reg = 0xFF;
 volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
 volatile bool afe_zero_failed;
+volatile uint16_t afe_ntc_ref_raw, afe_ntc_gp_raw[NTC_COUNT];
+volatile uint8_t afe_ntc_trim;
 
 static uint8_t seen, progress, drive_cache;
 static bool drive_known, balance_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 #if D008_ENABLE_ZERO_CALIBRATION
-static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
-static uint32_t zero_started_ms, zero_poll_ms;
-static int32_t zero_first_ma;
 enum { ZERO_TIMEOUT_MS=1500, ZERO_POLL_MS=20, ZERO_MAX_MA=1500, ZERO_SPREAD_MA=200 };
 #endif
 static const uint32_t ntc_ohms[] = {
@@ -190,67 +191,70 @@ static int32_t calibrated_current(const Config *c,int32_t raw_ma)
 }
 
 #if D008_ENABLE_ZERO_CALIBRATION
-static AfeResult calibrate_zero(const Config *c,uint32_t ms)
+/* 校零只在同步冷启动执行，不需要常驻状态机。 */
+static bool zero_current(const Config *c,uint32_t start,bool before,int32_t *ma,bool *charger)
 {
-    uint8_t data[7], ctrl, status;
-    if (zero_stage==ZERO_IDLE) {
-        if (!dvc_read(DVC_REG_FET_STATUS, data, 1))
-            return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
-        if (data[0] & DVC_FET_ALL_FEEDBACK)
-            return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
-        if (!dvc_read(DVC_REG_STATUS, &status, 1))
-            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
-        /* 0x01.PD 检测到充电器时跳过手动校零，常规采样仍须取得新转换。 */
-        if (status&DVC_STATUS_CHARGER) return AFE_OK;
-        zero_started_ms=zero_poll_ms=ms;
-        zero_stage=ZERO_BEFORE;
-        return AFE_WAIT;
+    uint8_t data[7];
+    while (dvc_elapsed_ms(start)<ZERO_TIMEOUT_MS) {
+        dvc_wait_ms(ZERO_POLL_MS);
+        if (!dvc_read(DVC_REG_ALARM,data,sizeof(data)))
+            return record_error(DVC_REG_ALARM,AFE_SETUP_ERR_READ);
+        if (data[6]&DVC_FET_ALL_FEEDBACK)
+            return record_error(DVC_REG_FET_STATUS,AFE_SETUP_ERR_FET_ON);
+        if (before && (data[1]&DVC_STATUS_CHARGER)) {
+            *charger=true;
+            return true;
+        }
+        if (!(data[1]&DVC_STATUS_CC2_DONE)) continue;
+        *ma=calibrated_current(c,raw_current(data));
+        if (*ma < -ZERO_MAX_MA || *ma > ZERO_MAX_MA)
+            return record_error(DVC_REG_STATUS,AFE_SETUP_ERR_ZERO_CURRENT);
+        return true;
     }
-    if (ms-zero_started_ms>=ZERO_TIMEOUT_MS)
-        return setup_error(zero_stage==ZERO_CAMZ ? DVC_REG_CADC_CTRL : DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_TIMEOUT);
-    if (ms-zero_poll_ms<ZERO_POLL_MS) return AFE_WAIT;
-    zero_poll_ms=ms;
-    if (zero_stage==ZERO_CAMZ) {
-        if (!dvc_read(DVC_REG_CADC_CTRL, &ctrl, 1))
-            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
-        if (ctrl & DVC_CADC_MANUAL_ZERO) return AFE_WAIT;
-        if (!dvc_read(DVC_REG_STATUS, &status, 1))
-            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
-        /* CAMZ 已完成并清除旧标志，两帧新 CC2 从这里单独计时。 */
-        zero_started_ms=ms;
-        zero_stage=ZERO_FIRST;
-        return AFE_WAIT;
-    }
-    if (!dvc_read(DVC_REG_ALARM, data, sizeof(data)))
-        return setup_error(DVC_REG_ALARM, AFE_SETUP_ERR_READ);
-    if (data[6] & DVC_FET_ALL_FEEDBACK)
-        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
-    if (zero_stage==ZERO_BEFORE && (data[1]&DVC_STATUS_CHARGER)) return AFE_OK;
-    if (!(data[1]&DVC_STATUS_CC2_DONE)) return AFE_WAIT;
-    int32_t ma=calibrated_current(c,raw_current(data));
-    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA)
-        return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_CURRENT);
-    if (zero_stage==ZERO_BEFORE) {
-        /* 双 MOS 关闭且新 CC2 无明显电流，才允许芯片执行一次 CAMZ。 */
-        if (!dvc_read(DVC_REG_CADC_CTRL, &ctrl, 1))
-            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
-        if ((ctrl & DVC_CADC_CONFIG) != DVC_CADC_CONFIG)
-            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_ZERO_CONFIG);
-        if (ctrl & DVC_CADC_MANUAL_ZERO) return AFE_WAIT;
-        ctrl |= DVC_CADC_MANUAL_ZERO;
-        if (!dvc_write(DVC_REG_CADC_CTRL, &ctrl, 1))
-            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_WRITE_VERIFY);
-        zero_stage=ZERO_CAMZ;
-    } else if (zero_stage==ZERO_FIRST) {
-        zero_first_ma=ma;
-        zero_stage=ZERO_SECOND;
-    } else {
-        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA)
-            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_SPREAD);
-        return AFE_OK;
-    }
-    return AFE_WAIT;
+    return record_error(DVC_REG_STATUS,AFE_SETUP_ERR_ZERO_TIMEOUT);
 }
+
+static bool calibrate_zero(const Config *c)
+{
+    uint8_t fet,status,ctrl;
+    if (!dvc_read(DVC_REG_FET_STATUS,&fet,1))
+        return record_error(DVC_REG_FET_STATUS,AFE_SETUP_ERR_READ);
+    if (fet&DVC_FET_ALL_FEEDBACK)
+        return record_error(DVC_REG_FET_STATUS,AFE_SETUP_ERR_FET_ON);
+    if (!dvc_read(DVC_REG_STATUS,&status,1))
+        return record_error(DVC_REG_STATUS,AFE_SETUP_ERR_READ);
+    if (status&DVC_STATUS_CHARGER) return true;
+
+    uint32_t start=dvc_time_tick();
+    int32_t first=0,second=0;
+    bool charger=false;
+    if (!zero_current(c,start,true,&first,&charger)) return false;
+    if (charger) return true;
+    if (!dvc_read(DVC_REG_CADC_CTRL,&ctrl,1))
+        return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_READ);
+    if ((ctrl&DVC_CADC_WRITABLE)!=DVC_CADC_CONFIG)
+        return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_ZERO_CONFIG);
+    ctrl|=DVC_CADC_MANUAL_ZERO;
+    if (!dvc_write(DVC_REG_CADC_CTRL,&ctrl,1))
+        return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_WRITE_VERIFY);
+    do {
+        if (dvc_elapsed_ms(start)>=ZERO_TIMEOUT_MS)
+            return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_ZERO_TIMEOUT);
+        dvc_wait_ms(ZERO_POLL_MS);
+        if (!dvc_read(DVC_REG_CADC_CTRL,&ctrl,1))
+            return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_READ);
+    } while (ctrl&DVC_CADC_MANUAL_ZERO);
+
+    if (!dvc_read(DVC_REG_STATUS,&status,1))
+        return record_error(DVC_REG_STATUS,AFE_SETUP_ERR_READ);
+    start=dvc_time_tick();
+    if (!zero_current(c,start,false,&first,&charger) ||
+        !zero_current(c,start,false,&second,&charger)) return false;
+    if (second-first < -ZERO_SPREAD_MA || second-first > ZERO_SPREAD_MA)
+        return record_error(DVC_REG_STATUS,AFE_SETUP_ERR_ZERO_SPREAD);
+    return true;
+}
+
 #endif
 
 static bool prepare_config(const Config *config, InitConfig *init)
@@ -271,9 +275,7 @@ static void reset_measurement(void)
     seen = progress = 0;
     activity_started = false;
     drive_known = balance_known = false;
-#if D008_ENABLE_ZERO_CALIBRATION
-    zero_stage = ZERO_IDLE;
-#endif
+    rpu=0; /* FRT 在首次实际 VADC 完成后读取，与 CAMZ 开关无关。 */
 }
 
 /* 普通配置写入：掩码外保留原值，写入后由 dvc_set 读回核对。 */
@@ -421,18 +423,15 @@ static bool configure_oc2(const AfeProfile *p, const AfeProfile *old)
 
 static bool finish_registers(void)
 {
-    uint8_t fet, trim, status;
+    uint8_t fet, status;
     if (!dvc_read(DVC_REG_FET_STATUS, &fet, 1))
         return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
     if (fet & DVC_FET_ALL_FEEDBACK)
         return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
-    if (!dvc_read(DVC_REG_FRT, &trim, 1))
-        return record_error(DVC_REG_FRT, AFE_SETUP_ERR_READ);
     if (!dvc_read(DVC_REG_STATUS, &status, 1))
         return record_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
 
-    /* 内置 NTC 上拉修调；STATUS 读清，首次正常采样仍须等待新转换。 */
-    rpu = 6800u + trim * 25u;
+    /* STATUS 读清，首次采样仍等待实际转换；NTC 修调独立于零点校准。 */
     drive_cache = 0;
     balance_cache = 0;
     drive_known = balance_known = true;
@@ -441,7 +440,7 @@ static bool finish_registers(void)
     return true;
 }
 
-enum { INIT_CONFIG_BUDGET_MS = 500, INIT_ZERO_BUDGET_MS = 3500 };
+enum { INIT_CONFIG_BUDGET_MS = 500 };
 
 static bool init_time_ok(uint32_t started, unsigned budget_ms)
 {
@@ -454,85 +453,36 @@ static bool init_time_ok(uint32_t started, unsigned budget_ms)
  * 单笔 I2C 自带超时；组间检查总预算，失败立即返回而非无限重试。 */
 bool afe_init(const Config *config, AfeProfile *actual)
 {
-    InitConfig init;
-    DvcStartup startup = {0};
-    uint32_t started = dvc_time_tick();
-    AfeResult result;
-
+    Setup init={0};
+    uint32_t started=dvc_time_tick();
     reset_measurement();
-    afe_zero_failed = false;
-    if (!prepare_config(config, &init))
-        return false;
+    afe_zero_failed=false;
+    init.valid=prepare_config(config,&init.target);
+    if (!init.valid) return false;
 
-    do {
-        if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS))
-            return false;
-        result = setup_wake(&startup);
-        if (result == AFE_ERROR)
-            return false;
-        if (result == AFE_WAIT)
-            dvc_wait_ms(5);
-    } while (result != AFE_OK);
-
-    /* 正常启动一次执行完毕。正式短路延时必须先于短路阈值。 */
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) ||
-        !configure_scd_delay(&init.protection, NULL) ||
-        !configure_scd_threshold(&init.protection, NULL))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_balance_off())
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_mos())
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_gp_cadc())
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_cells(init.cell_mask))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_vadc(init.pump))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_voltage(&init.protection, NULL))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc1(&init.protection, NULL))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc2(&init.protection, NULL))
-        return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS))
-        return false;
-
+    /* 冷启动同步完成同一套配置顺序，不进入主循环。 */
+    while (init.step!=RUNTIME_FINISH) {
+        if (!init_time_ok(started,INIT_CONFIG_BUDGET_MS)) return false;
+        AfeResult result=setup_step(&init);
+        if (result==AFE_ERROR) return false;
+        if (init.step==RUNTIME_START) dvc_wait_ms(5);
+    }
+    if (!init_time_ok(started,INIT_CONFIG_BUDGET_MS)) return false;
 #if D008_ENABLE_ZERO_CALIBRATION
-    /* 手动校零仅在冷启动尝试。校零质量不合格可以跳过，但硬件/通信
-     * 不可信或 CAMZ 仍在执行时不能假装初始化成功。 */
-    uint32_t zero_start = dvc_time_tick();
-    do {
-        if (!init_time_ok(zero_start, INIT_ZERO_BUDGET_MS)) {
-            result = AFE_ERROR;
-            break;
-        }
-        result = calibrate_zero(config, dvc_elapsed_ms(zero_start));
-        if (result == AFE_WAIT)
-            dvc_wait_ms(ZERO_POLL_MS);
-    } while (result == AFE_WAIT);
-    if (result != AFE_OK) {
+    if (!calibrate_zero(config)) {
         uint8_t cadc;
-        afe_zero_failed = true;
-        if (afe_error_reason != AFE_SETUP_ERR_ZERO_CURRENT &&
-            afe_error_reason != AFE_SETUP_ERR_ZERO_SPREAD &&
-            afe_error_reason != AFE_SETUP_ERR_ZERO_TIMEOUT &&
-            afe_error_reason != AFE_SETUP_ERR_TIMEOUT)
-            return false;
-        if (!dvc_read(DVC_REG_CADC_CTRL, &cadc, 1))
-            return record_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
-        if ((cadc & DVC_CADC_WRITABLE) != DVC_CADC_CONFIG)
-            return record_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_ZERO_CONFIG);
+        afe_zero_failed=true;
+        /* 质量失败只降级校零；无法确认 CADC 已退出 CAMZ 则仍按硬件异常处理。 */
+        if (afe_error_reason!=AFE_SETUP_ERR_ZERO_CURRENT &&
+            afe_error_reason!=AFE_SETUP_ERR_ZERO_SPREAD &&
+            afe_error_reason!=AFE_SETUP_ERR_ZERO_TIMEOUT) return false;
+        if (!dvc_read(DVC_REG_CADC_CTRL,&cadc,1))
+            return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_READ);
+        if ((cadc&DVC_CADC_WRITABLE)!=DVC_CADC_CONFIG)
+            return record_error(DVC_REG_CADC_CTRL,AFE_SETUP_ERR_ZERO_CONFIG);
     }
 #endif
-
-    if (!finish_registers() || !afe_read_profile(config, actual))
-        return false;
-#if D008_ENABLE_ZERO_CALIBRATION
-    return init_time_ok(zero_start, INIT_ZERO_BUDGET_MS);
-#else
-    return init_time_ok(started, INIT_CONFIG_BUDGET_MS);
-#endif
+    return setup_step(&init)==AFE_OK && afe_read_profile(config,actual);
 }
 
 /* 运行期故障恢复与在线改参是两个不同的业务入口，共用一次配置进度。 */
@@ -574,20 +524,20 @@ static bool check_protection_update(void)
 
 /* 仅在有运行期配置事件时调用。每次推进一个短功能组。
  * 在线改参不执行唤醒/默认 SCD 清除、固定配置或开机 CAMZ。 */
-AfeResult afe_runtime_step(void)
+static AfeResult setup_step(Setup *s)
 {
     bool ok;
-    const AfeProfile *p = &runtime.target.protection;
-    const AfeProfile *old = runtime.protection_only ? &runtime.previous : NULL;
-    if (!runtime.valid)
+    const AfeProfile *p = &s->target.protection;
+    const AfeProfile *old = s->protection_only ? &s->previous : NULL;
+    if (!s->valid)
         return AFE_ERROR;
 
-    switch (runtime.step) {
+    switch (s->step) {
     case RUNTIME_START:
-        if (runtime.protection_only) {
+        if (s->protection_only) {
             ok = check_protection_update();
         } else {
-            AfeResult result = setup_wake(&runtime.startup);
+            AfeResult result = setup_wake(&s->startup);
             if (result != AFE_OK)
                 return result;
             ok = true;
@@ -600,18 +550,18 @@ AfeResult afe_runtime_step(void)
         if (!configure_scd_threshold(p, old))
             return AFE_ERROR;
         /* 只修改保护参数时，直接跳过全部固定板级配置。 */
-        runtime.step = runtime.protection_only ? RUNTIME_VOLTAGE : RUNTIME_BALANCE;
+        s->step = s->protection_only ? RUNTIME_VOLTAGE : RUNTIME_BALANCE;
         return AFE_WAIT;
     case RUNTIME_BALANCE: ok = configure_balance_off(); break;
     case RUNTIME_MOS:     ok = configure_mos(); break;
     case RUNTIME_GP_CADC: ok = configure_gp_cadc(); break;
-    case RUNTIME_CELLS:   ok = configure_cells(runtime.target.cell_mask); break;
-    case RUNTIME_VADC:    ok = configure_vadc(runtime.target.pump); break;
+    case RUNTIME_CELLS:   ok = configure_cells(s->target.cell_mask); break;
+    case RUNTIME_VADC:    ok = configure_vadc(s->target.pump); break;
     case RUNTIME_VOLTAGE: ok = configure_voltage(p, old); break;
     case RUNTIME_OC1:     ok = configure_oc1(p, old); break;
     case RUNTIME_OC2:     ok = configure_oc2(p, old); break;
     case RUNTIME_FINISH:
-        if (runtime.protection_only && !check_protection_update())
+        if (s->protection_only && !check_protection_update())
             return AFE_ERROR;
         return finish_registers() ? AFE_OK : AFE_ERROR;
     default:
@@ -620,8 +570,13 @@ AfeResult afe_runtime_step(void)
 
     if (!ok)
         return AFE_ERROR;
-    ++runtime.step;
+    ++s->step;
     return AFE_WAIT;
+}
+
+AfeResult afe_runtime_step(void)
+{
+    return setup_step(&runtime);
 }
 
 AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
@@ -641,13 +596,24 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     if (ms-activity_ms >= 1200u) return AFE_ERROR;
     if (seen != ADC_DONE) return AFE_WAIT;
     /* 温度通道无效不撤销同一轮可靠的电压、电流和硬件告警。 */
-    if (!dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm)))
+    if (!rpu) {
+        uint8_t trim;
+        if (dvc_read(DVC_REG_FRT,&trim,1)) {
+            afe_ntc_trim=trim;
+            rpu=6800u+trim*25u;
+        }
+    }
+    if (!rpu || !dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm)))
         next.temp_faults=(1u<<NTC_COUNT)-1;
     else {
         uint16_t ref=be16(therm);
-        for (unsigned i=0;i<NTC_COUNT;++i)
-            if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i]))
+        afe_ntc_ref_raw=ref;
+        for (unsigned i=0;i<NTC_COUNT;++i) {
+            uint16_t gp=be16(therm+4+2*i);
+            afe_ntc_gp_raw[i]=gp;
+            if (!temperature(gp,ref,&next.temp_x10[i]))
                 next.temp_faults|=1u<<i;
+        }
     }
     next.alarms = header[0];
     next.fet = header[6] & DVC_FET_MAIN_FEEDBACK;

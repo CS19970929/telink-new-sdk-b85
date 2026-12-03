@@ -314,6 +314,7 @@ int main(void)
     assert(afe_sample(&config,600,&s)==AFE_OK);
     for (unsigned i=0;i<NTC_COUNT;++i) assert(s.temp_x10[i]>600);
     assert(s.sum_mv==16u*3200u && s.mv[15]==3200);
+    assert(afe_ntc_trim==0x9c && afe_ntc_ref_raw==board_therm[0] && afe_ntc_gp_raw[0]==board_therm[2]);
     for (unsigned i=2;i<5;++i) {
         therm[i]=therm[0];
         assert(afe_sample(&config,800,&s)==AFE_OK && s.temp_faults==(1u<<(i-2)) && s.sum_mv==51200);

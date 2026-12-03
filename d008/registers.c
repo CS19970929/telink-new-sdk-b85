@@ -256,11 +256,11 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     case 0x2f10: v=0x4d43; break;
     case 0x2f11: v=1; break;
     case 0x2f12: case 0x2f13: v=(device.allowed>>(r-0x2f12))&1; break;
-    case 0x2f14: v=device.valid?device.sample.fet:0; break;
+    case 0x2f14: v=device.valid && device.hw_applied?device.sample.fet:0; break;
     case 0x2f15: v=device.valid; break;
     case 0x2f16: v=device_mos_status(); break;
     case 0x2f17: v=((device.outputs.drive&3)==3) | (((device.outputs.drive>>2)==3)<<1); break;
-    case 0xd115: v=(device.valid?0x400u | (device.configured?1u:0u) | (device.sample.fet<<2):0u) |
+    case 0xd115: v=(device.valid?0x400u | (device.configured?1u:0u) | (device.hw_applied?(device.sample.fet<<2):0u):0u) |
         (device.outputs.balance?0x1000:0); break;
     case 0xd116: v=(device.control.hw_faults&SCD)?0x0002u:0u; break;
     default: return false;
