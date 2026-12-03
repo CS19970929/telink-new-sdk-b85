@@ -163,7 +163,7 @@ static void run_for(unsigned duration)
     uint32_t end=ms+duration;
     while (ms<end) {
         ms+=5;
-        if (!(ms%200)) device_measure(ms*TICKS_PER_MS,ms);
+        if (!(ms%200)) device_measure(ms);
         device_service(ms);
     }
 }
@@ -331,7 +331,7 @@ static void samples_for(unsigned duration)
 {
     for (unsigned elapsed=0;elapsed<duration;elapsed+=200) {
         ms+=200;
-        device_measure(ms*TICKS_PER_MS,ms);
+        device_measure(ms);
         device_service(ms);
     }
 }
@@ -631,7 +631,7 @@ int main(int argc,char **argv)
         busy_ota=false;
         fail_drive_once=true;
         samples_for(200);
-        assert(!drive && !device.valid && device.afe_fault);
+        assert(!drive && device.valid && !device.hw_applied && device.afe_fault);
         run_for(6000);
         assert(drive==15 && device.valid);
 

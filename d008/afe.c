@@ -35,7 +35,7 @@ volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
 volatile bool afe_zero_failed;
 
 static uint8_t seen, progress, drive_cache;
-static bool outputs_known, activity_started;
+static bool drive_known, balance_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 #if D008_ENABLE_ZERO_CALIBRATION
@@ -270,7 +270,7 @@ static void reset_measurement(void)
 {
     seen = progress = 0;
     activity_started = false;
-    outputs_known = false;
+    drive_known = balance_known = false;
 #if D008_ENABLE_ZERO_CALIBRATION
     zero_stage = ZERO_IDLE;
 #endif
@@ -435,7 +435,7 @@ static bool finish_registers(void)
     rpu = 6800u + trim * 25u;
     drive_cache = 0;
     balance_cache = 0;
-    outputs_known = true;
+    drive_known = balance_known = true;
     afe_error_reg = 0xFF;
     afe_error_reason = AFE_SETUP_ERR_NONE;
     return true;
@@ -673,27 +673,45 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     return AFE_OK;
 }
 
-bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms)
+bool afe_set_drive(uint8_t drive)
 {
-    if ((!outputs_known || drive_cache != drive) && !dvc_set(DVC_REG_FET_CTRL,drive,DVC_MASK_ALL)) {
-        outputs_known = false; return false;
+    if ((!drive_known || drive_cache!=drive) &&
+        !dvc_set(DVC_REG_FET_CTRL,drive,DVC_MASK_ALL)) {
+        drive_known=false;
+        return false;
     }
-    drive_cache = drive;
-    if (!outputs_known || balance != balance_cache || (balance && ms-balance_ms >= 45000)) {
-        uint8_t data[] = {balance >> 16,balance >> 8,balance}, check[3];
-        if (!dvc_write(DVC_REG_BALANCE_H,data,3) || !dvc_read(DVC_REG_BALANCE_H,check,3) || memcmp(data,check,3)) {
-            outputs_known = false; return false;
-        }
-        balance_cache = balance; balance_ms = ms;
-    }
-    outputs_known = true;
+    drive_cache=drive;
+    drive_known=true;
     return true;
+}
+
+bool afe_set_balance(uint32_t balance,uint32_t ms)
+{
+    if (!balance_known || balance!=balance_cache || (balance && ms-balance_ms>=45000)) {
+        uint8_t data[]={balance>>16,balance>>8,balance}, check[3];
+        if (!dvc_write(DVC_REG_BALANCE_H,data,3) ||
+            !dvc_read(DVC_REG_BALANCE_H,check,3) || memcmp(data,check,3)) {
+            balance_known=false;
+            return false;
+        }
+        balance_cache=balance;
+        balance_ms=ms;
+    }
+    balance_known=true;
+    return true;
+}
+
+bool afe_outputs(uint8_t drive,uint32_t balance,uint32_t ms)
+{
+    bool drive_ok=afe_set_drive(drive);
+    bool balance_ok=afe_set_balance(balance,ms);
+    return drive_ok && balance_ok;
 }
 
 bool afe_disable_outputs(uint32_t ms)
 {
     /* 请求硬关闭时忽略缓存，实际重写并读回驱动和均衡寄存器。 */
-    outputs_known=false;
+    drive_known=balance_known=false;
     return afe_outputs(0,0,ms);
 }
 

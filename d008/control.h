@@ -24,3 +24,4 @@ uint16_t control_third(const Control *state);
 void control_acknowledged(Control *state, uint8_t ack, uint8_t alarms);
 void control_soc(Control *state,const Config *c,unsigned percent,uint32_t ms);
 void control_sample_interrupted(Control *state);
+void control_config_changed(Control *state,const Config *old,const Config *next);

@@ -16,7 +16,7 @@ typedef struct {
 extern Device device;
 void device_init(void);
 bool device_service(uint32_t ms);
-void device_measure(uint32_t tick,uint32_t ms);
+void device_measure(uint32_t ms);
 void device_prepare_ota(void);
 void device_release_ota(void);
 SaveStep device_checkpoint(bool *soc_saved);

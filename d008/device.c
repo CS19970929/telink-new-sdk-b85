@@ -358,8 +358,9 @@ static void save_initial_config(uint32_t ms)
             device.allowed = CHARGE | DISCHARGE;
 
         if (memcmp(&previous, &device.config, sizeof(previous))) {
-            control_sample_interrupted(&device.control);
-            sleep_reset_rest(&sleep_state);
+            control_config_changed(&device.control,&previous,&device.config);
+            if (memcmp(&previous.sleep_low_mv,&device.config.sleep_low_mv,4*sizeof(uint16_t)))
+                sleep_reset_rest(&sleep_state);
             if (mode == SAMPLING && hardware_changed(&previous, &device.config)) {
                 if (!afe_confirm_off(ms)) {
                     device.hw_error = 4;
@@ -537,12 +538,12 @@ WriteResult device_set_config(const Config *c)
         soc_reset_endpoint(&device.soc);
     if (memcmp(&device.config.sleep_low_mv,&c->sleep_low_mv,4*sizeof(uint16_t)))
         sleep_reset_rest(&sleep_state);
+    control_config_changed(&device.control,&device.config,c);
     device.config=*c;
     config_committed = true;
     init_storage_pending = defaults_pending = false;
     config_attempts = 0;
     space_pending|=1u<<CONFIG_DATA;
-    control_sample_interrupted(&device.control);
     if (!hardware) return WRITE_DONE;
 
     /* 在线硬件改参只写变化的保护字节；RTU 等待实际读回。 */
@@ -624,84 +625,108 @@ static void powerdown(uint32_t ms)
         bls_ll_terminateConnection(HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 
-void device_measure(uint32_t tick,uint32_t ms)
+/* 采样只决定本轮数据是否可用，不承担 MOS/均衡写入结果。 */
+static AfeResult read_sample(uint32_t ms,Sample *next)
 {
-    (void)tick; /* SOC 固定 200 ms 积分，不使用实际调度间隔。 */
+    if (mode!=SAMPLING) return AFE_WAIT;
+    AfeResult result=afe_sample(&device.config,ms,next);
+    if (result!=AFE_OK) return result;
+    if (next->alarms&IWT) {
+        uint8_t remaining;
+        if (device.afe_fault && afe_ack(IWT,&remaining) && !(remaining&IWT))
+            return AFE_WAIT;
+        return AFE_UNSAFE;
+    }
+    for (unsigned i=0;i<NTC_COUNT;++i)
+        if (next->temp_faults&(1u<<i)) next->temp_x10[i]=device.sample.temp_x10[i];
+    return AFE_OK;
+}
+
+/* 已确认的保护先执行 MOS，再清除已恢复告警，最后处理独立均衡写入。 */
+static AfeResult apply_outputs(const Outputs *out,uint32_t ms)
+{
+    Device *d=&device;
+    bool changing=d->outputs.drive!=out->drive;
+    bool closing=(d->outputs.drive&~out->drive)!=0;
+    if (!afe_set_drive(out->drive)) return AFE_UNSAFE;
+    d->outputs.drive=out->drive;
+    d->outputs.reverse_modes=out->reverse_modes;
+    d->outputs.full_trip=out->full_trip;
+    d->outputs.empty_trip=out->empty_trip;
+
+    bool ack_ok=true;
+    if (out->ack) {
+        uint8_t remaining;
+        ack_ok=afe_ack(out->ack,&remaining);
+        if (ack_ok) {
+            control_acknowledged(&d->control,out->ack,remaining);
+            d->sample.alarms=remaining;
+        }
+    }
+    if ((changing || out->ack) && !afe_read_fets(&d->sample.fet))
+        return closing?AFE_UNSAFE:AFE_ERROR;
+    unsigned forced_off=(!(out->drive&2u)?CHARGE:0) |
+                        (!(out->drive&8u)?DISCHARGE:0);
+    if (d->sample.fet&forced_off) return AFE_UNSAFE;
+    /* 单次均衡写失败不是 MOS 故障；保持已核验的状态，下周期重试。 */
+    if (!afe_set_balance(out->balance,ms)) return AFE_ERROR;
+    d->outputs.balance=out->balance;
+    return ack_ok?AFE_OK:AFE_ERROR;
+}
+
+static void handle_afe_result(AfeResult result,uint32_t ms)
+{
+    if (result==AFE_OK) {
+        device.afe_fault=failing=false;
+    } else if (result==AFE_UNSAFE) {
+        silence(ms);
+    } else if (result==AFE_ERROR && mode==SAMPLING) {
+        if (!failing) {failing=true; fail_ms=ms;}
+        if (ms-fail_ms>=1000) silence(ms);
+    }
+}
+
+void device_measure(uint32_t ms)
+{
     Device *d=&device;
     if (mode>=SHUTDOWN_SAVE) return;
-    /* PA0 是此装配的预留 ACC，不作为关机请求。 */
-    bool sampled=false;
-    bool continuous=d->valid;
-    if (mode==SAMPLING) {
-        Sample next = {0};
-        AfeResult result=afe_sample(&d->config,ms,&next);
-        if (result==AFE_OK) {
-            sampled=true;
-            /* 诊断保留最后一次温度；temp_faults 明确标记本轮不可信通道。 */
-            for (unsigned i=0;i<NTC_COUNT;++i)
-                if (next.temp_faults & (1u<<i)) next.temp_x10[i]=d->sample.temp_x10[i];
-            d->sample=next;
-            uint8_t remaining;
-            if (next.alarms & IWT) {
-                if (d->afe_fault && afe_ack(IWT,&remaining) && !(remaining&IWT)) result=AFE_WAIT;
-                else result=AFE_ERROR;
-            }
-            if (result==AFE_OK && sampled && !d->configured && next.fet) {
-                /* 发现驱动异常时重新发送硬关断并让 AFE watchdog 接管。 */
-                silence(ms);
-                result=AFE_ERROR;
-            }
-            if (result==AFE_OK && sampled && d->configured) {
-                Outputs out=control_sample(&d->control,&d->config,&next,ms,(ota_in_progress() || config_holding)?0:d->allowed,
-                                           gpio_read(GPIO_PB1)!=0);
-                bool changing=d->outputs.drive!=out.drive;
-                bool closing=(d->outputs.drive & ~out.drive)!=0;
-                bool output_ok=afe_outputs(out.drive,out.balance,ms);
-                if (output_ok) d->outputs=out;
-                if (!output_ok || (out.ack && !afe_ack(out.ack,&remaining))) result=AFE_ERROR;
-                else if (out.ack) {
-                    control_acknowledged(&d->control,out.ack,remaining);
-                    d->sample.alarms=remaining;
-                }
-                if (result==AFE_OK && (changing || out.ack) && !afe_read_fets(&d->sample.fet)) result=AFE_UNSAFE;
-                unsigned forced_off=(!(out.drive&2u)?CHARGE:0) | (!(out.drive&8u)?DISCHARGE:0);
-                if (!output_ok || (result==AFE_ERROR && closing) ||
-                    (result==AFE_OK && (d->sample.fet&forced_off))) result=AFE_UNSAFE;
-            }
-            sampled=result==AFE_OK;
-            if (sampled) {d->afe_fault=false; failing=false;}
-        }
-        if (result==AFE_UNSAFE) {
-            sampled=false;
-            silence(ms);
-        } else if (result==AFE_ERROR) {
-            sampled=false;
-            if (mode==SAMPLING) {
-                if (!failing) {failing=true; fail_ms=ms;}
-                if (ms-fail_ms>=1000 || (next.alarms & IWT)) silence(ms);
-            }
-        }
-    }
-    d->valid=sampled;
+    Sample next={0};
+    Outputs out={0};
+    AfeResult result=read_sample(ms,&next);
+    bool sampled=result==AFE_OK;
+    bool previous_valid=d->valid;
+
     if (sampled) {
+        d->sample=next;
         d->sample_tick_32k=pm_get_32k_tick();
-    }
-    /* 一次普通读失败不改变已确认保护或输出。持续失联和不安全回读走 silence。 */
-    if (!sampled) control_sample_interrupted(&d->control);
+        if (d->configured) {
+            /* 三级软件/硬件保护、MOS 许可和奇偶均衡。 */
+            out=control_sample(&d->control,&d->config,&d->sample,ms,
+                (ota_in_progress() || config_holding)?0:d->allowed,
+                gpio_read(GPIO_PB1)!=0);
+            result=apply_outputs(&out,ms);
+        } else if (next.fet) result=AFE_UNSAFE;
+    } else control_sample_interrupted(&d->control);
+
+    handle_afe_result(result,ms);
+    d->valid=sampled; /* 输出失败不能抹去已经可靠读取的测量。 */
     if (!d->configured) return;
-    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,ms);
-    /* 仅供明确请求的静置 OCV 初始化，不作为常规 SOC 或保护门禁。 */
-    bool rest=sampled && d->sample.ma==0;
-    if (rest && (!soc_resting || !continuous)) soc_rest_ms=ms;
+
+    /* SOC 和休眠独立使用本轮测量以及已确认的保护。 */
+    soc_sample(&d->soc,&d->config,&d->sample,&out,sampled,ms);
+    bool rest=sampled && !d->sample.ma;
+    if (rest && (!soc_resting || !previous_valid)) soc_rest_ms=ms;
     soc_resting=rest;
-    if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
+    if (sampled && d->soc.initialized)
+        control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
+
     uint16_t active=control_third(&d->control);
-    if (sleep_update(&sleep_state,&d->config,&d->sample,sampled,
-                     (active&((1u<<UV)|(1u<<PACK_UV)))!=0))
-        powerdown(ms);
+    bool shutdown_due=sleep_update(&sleep_state,&d->config,&d->sample,sampled,
+                            (active&((1u<<UV)|(1u<<PACK_UV)))!=0);
     if (d->afe_fault || d->control.temp_fault) active|=1u<<13;
     if (d->storage_fault) active|=1u<<14;
     history_observe(active,ms);
+    if (shutdown_due) powerdown(ms);
 }
 
 bool device_set_allowed(uint8_t allowed,uint32_t ms)

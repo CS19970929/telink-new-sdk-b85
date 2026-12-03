@@ -71,7 +71,7 @@ _attribute_ram_code_ int main(void)
             missed_samples+=due-1;
             if (now-last_sample>max_sample_ticks) max_sample_ticks=now-last_sample;
             last_sample=now;
-            device_measure(now,ms);
+            device_measure(ms);
         }
         if (!device_service(ms)) continue;
         if (due) gpio_toggle(D008_RUN_LED_PIN);

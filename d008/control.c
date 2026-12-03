@@ -1,5 +1,6 @@
 #include "control.h"
 #include "dvc_regs.h"
+#include <string.h>
 
 #define BIT_OF(i) (1u << (i))
 /* 与 AFE BDPT 使用同一电压门限和分流器；250 uOhm 时为 320 mA。 */
@@ -12,6 +13,14 @@ void control_sample_interrupted(Control *p)
     p->pending[0]=p->pending[1]=p->pending[2]=0;
     p->load_seen=false;
     p->voltage_recovering=0;
+}
+
+/* 普通参数、SN 或容量写入不得重置无关保护计时。 */
+void control_config_changed(Control *p,const Config *old,const Config *next)
+{
+    for (unsigned i=0;i<LIMIT_COUNT;++i)
+        if (memcmp(&old->sw[i],&next->sw[i],sizeof(Limit)))
+            for (unsigned level=0;level<3;++level) p->pending[level]&=~BIT_OF(i);
 }
 
 void control_acknowledged(Control *p, uint8_t ack, uint8_t alarms)
@@ -59,6 +68,48 @@ static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW]
     p->alarm[0]=flags[0];
     p->alarm[1]=flags[1];
     p->latched=flags[2];
+}
+
+/* 奇偶均衡独立于保护确认和 MOS 驱动写入。 */
+static uint32_t balance_update(Control *p,const Config *c,const Sample *s,uint32_t ms,
+                               bool permitted,uint16_t hot)
+{
+    const unsigned bat_mask=(1u<<NTC_BAT1)|(1u<<NTC_BAT2);
+    const unsigned bat_bad=s->temp_faults&bat_mask;
+    const bool mos_bad=(s->temp_faults&(1u<<NTC_MOS))!=0;
+    uint32_t balance=0;
+    /* 按运行时间固定轮换，不因某组无候选或短暂采样中断重新从奇数组开始。 */
+    uint32_t elapsed = ms-p->balance_phase_ms;
+    if (elapsed >= BALANCE_PHASE_MS) {
+        uint32_t periods = elapsed/BALANCE_PHASE_MS;
+        p->balance_phase_ms += periods*BALANCE_PHASE_MS;
+        if (periods & 1u) p->balance_even = !p->balance_even;
+    }
+    if ((bat_bad!=bat_mask && hot>=1000) || (!mos_bad && s->temp_x10[NTC_MOS]>=1000)) p->balance_hot=true;
+    if (!s->temp_faults && hot<=900 && s->temp_x10[NTC_MOS]<=900) p->balance_hot=false;
+    if (c->balance_on && s->ma<0 && permitted && !p->balance_hot && !s->temp_faults) {
+        uint32_t candidates = 0;
+        const uint32_t group = p->balance_even ? 0xaaaaaaul : 0x555555ul;
+        for (unsigned i = 0; i < c->cells; ++i) {
+            uint32_t bit = 1ul << i;
+            unsigned delta = s->mv[i]-s->min_mv;
+            bool qualified = p->balance_held & bit ? delta > c->balance_stop_mv : delta >= c->balance_start_mv;
+            if (qualified && s->mv[i] >= c->balance_mv) candidates |= bit;
+        }
+        /* 当前组只选最高的四串；另一组保留尚未跌破停止门限的回差状态。 */
+        for (unsigned slot = 0; slot < BALANCE_MAX_CELLS; ++slot) {
+            unsigned best = c->cells;
+            for (unsigned i = p->balance_even ? 1u : 0u; i < c->cells; i += 2) {
+                uint32_t bit = 1ul << i;
+                if ((candidates & bit) && !(balance & bit) &&
+                    (best == c->cells || s->mv[i] > s->mv[best])) best = i;
+            }
+            if (best == c->cells) break;
+            balance |= 1ul << best;
+        }
+        p->balance_held = (p->balance_held & candidates & ~group) | balance;
+    } else p->balance_held = 0;
+    return balance;
 }
 
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
@@ -146,37 +197,7 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         out.reverse_modes = ((cm && !chg) ? 0x03u : 0u) | ((dm && !dsg) ? 0x0cu : 0u);
     }
 
-    /* 按运行时间固定轮换，不因某组无候选或短暂采样中断重新从奇数组开始。 */
-    uint32_t elapsed = ms-p->balance_phase_ms;
-    if (elapsed >= BALANCE_PHASE_MS) {
-        uint32_t periods = elapsed/BALANCE_PHASE_MS;
-        p->balance_phase_ms += periods*BALANCE_PHASE_MS;
-        if (periods & 1u) p->balance_even = !p->balance_even;
-    }
-    if ((bat_bad!=bat_mask && hot>=1000) || (!mos_bad && s->temp_x10[NTC_MOS]>=1000)) p->balance_hot=true;
-    if (!s->temp_faults && hot<=900 && s->temp_x10[NTC_MOS]<=900) p->balance_hot=false;
-    if (c->balance_on && s->ma<0 && chg && !common && !p->balance_hot && !s->temp_faults) {
-        uint32_t candidates = 0;
-        const uint32_t group = p->balance_even ? 0xaaaaaaul : 0x555555ul;
-        for (unsigned i = 0; i < c->cells; ++i) {
-            uint32_t bit = 1ul << i;
-            unsigned delta = s->mv[i]-s->min_mv;
-            bool qualified = p->balance_held & bit ? delta > c->balance_stop_mv : delta >= c->balance_start_mv;
-            if (qualified && s->mv[i] >= c->balance_mv) candidates |= bit;
-        }
-        /* 当前组只选最高的四串；另一组保留尚未跌破停止门限的回差状态。 */
-        for (unsigned slot = 0; slot < BALANCE_MAX_CELLS; ++slot) {
-            unsigned best = c->cells;
-            for (unsigned i = p->balance_even ? 1u : 0u; i < c->cells; i += 2) {
-                uint32_t bit = 1ul << i;
-                if ((candidates & bit) && !(out.balance & bit) &&
-                    (best == c->cells || s->mv[i] > s->mv[best])) best = i;
-            }
-            if (best == c->cells) break;
-            out.balance |= 1ul << best;
-        }
-        p->balance_held = (p->balance_held & candidates & ~group) | out.balance;
-    } else p->balance_held = 0;
+    out.balance=balance_update(p,c,s,ms,chg && !common,hot);
     return out;
 }
 
