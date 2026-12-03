@@ -48,6 +48,11 @@ def load_config():
     return BuildConfig(**json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
 
 
+def source_paths():
+    return ["d008", SDK.relative_to(ROOT).as_posix(), PATCH.relative_to(ROOT).as_posix(),
+            ":(exclude)d008/tests", ":(exclude,glob)d008/*.md"]
+
+
 def source_revision():
     try:
         head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT,
@@ -57,11 +62,36 @@ def source_revision():
     sha = head.stdout.strip()
     if head.returncode or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
         return "", True
-    paths = ["d008", SDK.relative_to(ROOT).as_posix(), PATCH.relative_to(ROOT).as_posix(),
-             ":(exclude)d008/tests", ":(exclude,glob)d008/*.md"]
-    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", *paths],
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", *source_paths()],
                             cwd=ROOT, text=True, capture_output=True)
     return sha, status.returncode != 0 or bool(status.stdout.strip())
+
+
+def source_snapshot():
+    # 只核对构建期间的工作树内容，不参与 Build ID 或固件参数刷新。
+    # 包含已跟踪和未忽略的新文件，删除的文件也留下路径和缺失标记。
+    listing = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *source_paths()],
+        cwd=ROOT, capture_output=True, check=True).stdout
+    digest = sha256()
+    for name in sorted(set(listing.split(b"\0")) - {b""}):
+        digest.update(len(name).to_bytes(4, "little"))
+        digest.update(name)
+        path = ROOT / os.fsdecode(name)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            digest.update(b"\0")
+        else:
+            digest.update(b"\1")
+            digest.update(sha256(data).digest())
+    return digest.digest()
+
+
+def verify_source(sha, source_dirty, snapshot, config):
+    if (source_revision() != (sha, source_dirty) or source_snapshot() != snapshot
+            or load_config() != config):
+        raise SystemExit("构建期间 D008 源码或提交发生变动，请重新编译")
 
 
 def resolve_config(args, saved):
@@ -112,10 +142,20 @@ def main():
     overridden = config != saved
     make_image = args.image is not None or args.image_dir is not None
     if make_image and overridden:
-        parser.error("BIN 使用 d008/build_config.json，请先保存并提交所选配置")
-    if make_image and (not sha or source_dirty):
-        parser.error("导出 BIN 前请提交 D008 构建源码及配置，再按同一提交编译")
+        parser.error("BIN 使用 d008/build_config.json，请先保存所选配置")
+    if make_image and not sha:
+        parser.error("无法获取 Git Build ID，请在有效 Git 工作树中构建")
     dirty = source_dirty or overridden
+    if make_image and dirty:
+        print("提示：存在未提交的 D008 修改，本次导出 -dev 开发固件；Build ID 仍为当前 Git 提交。", flush=True)
+        if config.refresh_defaults:
+            print("提示：开发固件不执行 OTA 默认参数一次性刷新；需要刷新时请提交源码及配置后重新编译。", flush=True)
+    if make_image:
+        try:
+            snapshot = source_snapshot()
+            verify_source(sha, source_dirty, snapshot, config)
+        except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as exc:
+            parser.error(f"无法核对构建输入：{exc}")
     revision = (sha[:8] + ("-dev" if dirty else "")) if sha else "dev"
     build_id = int(sha[:8], 16) if sha else 0
     out = Path(tempfile.mkdtemp(prefix="d008-clean-"))
@@ -179,7 +219,7 @@ def main():
         raise SystemExit("目标超出 TLSR8251 的 RAM 或 APP 槽")
     if make_image:
         import zlib
-        suffix = "-refresh-defaults" if config.refresh_defaults else ""
+        suffix = "-refresh-defaults" if config.refresh_defaults and not dirty else ""
         filename = f"d008-{config.cells}s-{config.chemistry}-{config.sif}-{revision}{suffix}.bin"
         image = out / filename
         run([tool("objcopy"), "-O", "binary", str(elf), str(image)])
@@ -191,8 +231,10 @@ def main():
                 or int.from_bytes(data[24:28], "little") != len(data)
                 or len(data) > 0x1f000 or zlib.crc32(data) != 0xffffffff):
             raise SystemExit("原厂处理后的启动标志、长度或 CRC 不合格")
-        if source_revision() != (sha, False) or load_config() != config:
-            raise SystemExit("构建期间 D008 源码或提交发生变动，请重新编译")
+        try:
+            verify_source(sha, source_dirty, snapshot, config)
+        except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"无法核对构建输入：{exc}") from exc
         if args.image_dir:
             destination = args.image_dir / filename
             destination.parent.mkdir(parents=True, exist_ok=True)

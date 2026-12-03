@@ -98,11 +98,11 @@ Classic 自动模式在 ATT MTU 65 选择 `LegacyFast`，每个标准包传 16 B
 
 ### 复测入口及未验项
 
-- 在 VS Code 打开独立工作树 `d008-clean-rebuild`，按 `Ctrl+Shift+B` 进入 D008 配置窗口。串数、电池类型、额定容量、一线通协议和默认参数刷新开关均从 [build_config.json](d008/build_config.json) 载入。修改后点「保存源码配置」，在 Git 查看配置差异并提交。配置、保护默认值和 SDK 所用源码均提交后，可选择「编译 BIN」或「编译并 OTA」。默认配置为 16S 铁锂、20 Ah、锂神扩展，普通 OTA 保参。
-- 改串数、改电芯类型或重刷板上默认值时，勾选「启动后一次性刷新镜像默认参数」（`refresh_defaults: true`，编译宏 `D008_REFRESH_DEFAULTS=1`）。修改 `config_defaults()` 后保存源码配置、提交 Git、编译 OTA；以 Git 短提交号 Build ID 判断一次性刷新，不再手工填编号。同一镜像重复启动或升级保留客户后续改参。普通升级取消勾选。启用刷新时导出的 BIN 文件名追加 `-refresh-defaults`；构建终端输出完整提交号和 BIN 的 SHA256。
+- 在 VS Code 打开独立工作树 `d008-clean-rebuild`，按 `Ctrl+Shift+B` 进入 D008 配置窗口。串数、电池类型、额定容量、一线通协议和默认参数刷新开关均从 [build_config.json](d008/build_config.json) 载入。修改后点「保存源码配置」，即可选择「编译 BIN」或「编译并 OTA」，无需提交 Git。未提交的 D008 构建源码或配置生成带 `-dev` 标识的开发 BIN，Build ID 仍为当前 Git 提交；开发 BIN 不主动刷新已有合法 CONFIG。编译前后核对工作树内容及提交，检测到变动则拒绝导出。
+- 改串数、改电芯类型或重刷板上默认值时，勾选「启动后一次性刷新镜像默认参数」（`refresh_defaults: true`，编译宏 `D008_REFRESH_DEFAULTS=1`）。修改 `config_defaults()` 后保存源码配置、提交 Git、编译 OTA；以 Git 短提交号 Build ID 判断一次性刷新，不再手工填编号。同一镜像重复启动或升级保留客户后续改参。普通升级取消勾选。仅正式固件启用刷新时 BIN 文件名追加 `-refresh-defaults`；构建终端输出完整提交号和 BIN 的 SHA256。相同提交的多个开发 BIN 可能同名、同 Build ID，需保留不同文件名或文件 SHA256 追溯测试；自动 OTA 始终发送本次独占的已校验 BIN。
 - 「编译并 OTA」会先把本次校验通过的 BIN 放到 `bin/`，再交给已安装的 Android Sender。手机需要已配对的 ADB（USB 或无线调试）。用项目安卓 App 连接待升级的 D008，保持连接后点「编译并 OTA」。App 对同一连接请求官方 Telink BLE OTA。未连接 BMS 时固件进入收件箱，可在 App 选择目标和确认升级。也可把 `bin/` 的 BIN 复制到手机，在 App 的「固件升级与其他工具」中手动选择。Windows Sender 的安装路径可通过 `BMS_ANDROID_SENDER` 覆盖。
 - `python -B d008/tests/run.py` 运行主机回归。`python -B d008/build.py` 按已保存的配置生成 ELF/MAP，产物位于 Windows 用户临时目录。仅链接 ELF 时可临时覆盖，例如 `--profile 16s-lfp --sif lishen`。覆盖值与源码不同时将 ELF 标记为开发构建。当前构建矩阵见 [产品替换与实板验收](docs/D008_REPLACEMENT.md)。
-- 当前构建只提供正式固件，台架开关及注入寄存器已移除。历史台架的 SOC 注入、Flash 加速轮转、波形回读和 OTA 中断工具可从提交 `1dcad260` 复现。
+- 正式和开发构建使用同一业务固件，台架开关及注入寄存器已移除。历史台架的 SOC 注入、Flash 加速轮转、波形回读和 OTA 中断工具可从提交 `1dcad260` 复现。
 - 量产验收仍需可编程电源验证擦写中途断电，新格式生产板验证关机/OTA 前保存与恢复，实负载、电量计与电流表验证 SOC 和功耗，故障工装验证 AFE 失联、保护恢复、MOS、均衡及关机唤醒。当前关机先抑制输出，再有界等待 BLE 断开并保存 SOC 与日志。再次上电恢复最近可信快照。
 - 铁锂装配沿用旧 D008 的总压恢复值，按每串 3,500 mV（过压）和 3,000 mV（欠压）折算。硬件短路默认 150 mV，按 250 µΩ 标称分流电阻折算 600 A，0x62/0x63 为 0x4F/0x20（约 250 µs）。这些值用于首次建档。本代 Flash 中有效的参数由普通 OTA 保留。
 - 本版可按维护会话执行整板恢复出厂。异格式的存储域按当前产品值重建。装配、有效分流及现场参数需要在受控台架上确认。

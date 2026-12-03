@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,7 @@ CASES = {
     "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
     "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
     "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
+    "lifecycle_dirty_refresh": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],
     "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
 }
@@ -24,6 +26,7 @@ LIFECYCLE_SCENARIOS = (
 )
 
 def main():
+    subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "build_test.py")], check=True)
     compiler = os.environ.get("HOST_CC") or shutil.which("cc") or shutil.which("gcc")
     if not compiler and os.name == "nt":
         compiler = "C:/qp/qtools/MinGW32/bin/cc.exe"
@@ -45,8 +48,9 @@ def main():
             if name == "lifecycle_updates":
                 policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
                           "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42"]
-            if name == "lifecycle_refresh":
-                policy = ["-DD008_REFRESH_DEFAULTS=1", "-DD008_BUILD_ID=17u", "-DD008_BUILD_DIRTY=0", "-DD008_CAPACITY_DAH=240"]
+            if name in ("lifecycle_refresh", "lifecycle_dirty_refresh"):
+                policy = ["-DD008_REFRESH_DEFAULTS=1", "-DD008_BUILD_ID=17u",
+                          f"-DD008_BUILD_DIRTY={int(name == 'lifecycle_dirty_refresh')}", "-DD008_CAPACITY_DAH=240"]
             if case == "afe":
                 policy = [f"-DD008_ENABLE_ZERO_CALIBRATION={int(name == 'afe_zero_enabled')}"]
             if case == "dvc_profile":
@@ -55,7 +59,7 @@ def main():
                 sdk_mock=["-Wno-missing-field-initializers"]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,
                             "-DD008_LISHEN_EXTENDED=" + str(int(name == "lishen_extended")),
-                            "-DD008_CELLS=" + ("23" if name in ("lifecycle_preserve", "lifecycle_refresh") else "16"),
+                            "-DD008_CELLS=" + ("23" if name in ("lifecycle_preserve", "lifecycle_refresh", "lifecycle_dirty_refresh") else "16"),
                             "-DD008_NMC=0", "-I", str(ROOT),
                             str(ROOT / "tests" / (case + "_test.c")),
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
@@ -63,7 +67,7 @@ def main():
             scenarios = LIFECYCLE_SCENARIOS if name == "lifecycle" else ((),)
             if name == "lifecycle_updates":
                 scenarios = (("updates",),)
-            if name == "lifecycle_preserve":
+            if name in ("lifecycle_preserve", "lifecycle_dirty_refresh"):
                 scenarios = (("defaults-preserve",),)
             if name == "lifecycle_refresh":
                 scenarios = (("defaults-refresh",),)

@@ -1,4 +1,4 @@
-"""VS Code 的 D008 正式固件配置窗口。"""
+"""VS Code 的 D008 固件配置窗口。"""
 import argparse
 from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
@@ -49,7 +49,7 @@ def save_config(config, original):
 
 def choose_build(editor=None):
     window = tk.Tk()
-    window.title("D008 正式固件配置")
+    window.title("D008 固件配置")
     window.resizable(False, False)
     panel = ttk.Frame(window, padding=16)
     panel.grid()
@@ -81,7 +81,7 @@ def choose_build(editor=None):
             return
         saved = config
         messagebox.showinfo("源码配置已保存", "请在 Git 查看 d008/build_config.json 的差异。"
-                            "提交后即可编译 BIN 或 OTA。", parent=window)
+                            "现在即可编译 BIN 或 OTA，无需提交 Git。", parent=window)
 
     def start(image, android_ota=False):
         try:
@@ -98,7 +98,7 @@ def choose_build(editor=None):
         choices["args"] = args
         window.destroy()
 
-    ttk.Label(panel, text="D008 / DVC1124-2 · 正式固件").grid(
+    ttk.Label(panel, text="D008 / DVC1124-2 · 固件配置").grid(
         row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
     for row, (label, entry) in enumerate((
         ("串数", ttk.Spinbox(panel, from_=4, to=24, textvariable=cells)),
@@ -121,8 +121,9 @@ def choose_build(editor=None):
     if editor:
         ttk.Button(panel, text="打开保护参数源码", command=open_protection_defaults).grid(
             row=7, column=1, sticky="e", pady=(6, 0))
-    ttk.Label(panel, text="保存源码配置并提交 Git 后，可导出带提交号的 BIN。\n"
-                          "未勾选时 OTA 保留板上配置；勾选时按 Git 提交身份刷新一次。\n"
+    ttk.Label(panel, text="保存源码配置后即可编译 BIN 或 OTA，无需提交 Git。\n"
+                          "未提交修改生成 -dev 固件，不执行默认参数刷新。\n"
+                          "需通过 OTA 刷新已有参数时，勾选并提交 Git 后重新编译。\n"
                           "编译并 OTA 前，请在安卓 App 连接待升级的 D008。").grid(
         row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
     buttons = ttk.Frame(panel)
