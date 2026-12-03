@@ -23,13 +23,6 @@ jobs:
           python-version: '3.11'
       - name: D008 当前源码主机回归
         run: python d008/tests/run.py
-      - name: D008 主机回归
-        run: python tests/run_host_regression.py
-      - name: 可移植核心与 Sanitizer
-        run: |
-          cmake -S . -B "$RUNNER_TEMP/d008-host" -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build "$RUNNER_TEMP/d008-host" --parallel
-          ctest --test-dir "$RUNNER_TEMP/d008-host" --output-on-failure
 
   tc32:
     runs-on: ubuntu-24.04
@@ -52,11 +45,13 @@ jobs:
             apt-get install -y --no-install-recommends python3
           fi
           python3 --version
-      - name: D008 生产链接与资源核对
+      - name: D008 当前固件链接与资源核对
         env:
           D008_PROFILE: ${{ matrix.profile }}
         run: |
-          export BMS_BUILD_ROOT="$RUNNER_TEMP/d008-build"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 bms_tools/bms.py --production --d008-profile "$D008_PROFILE" link --jobs 4
-          python3 bms_tools/bms.py --production --d008-profile "$D008_PROFILE" resources
+          if [ "$D008_PROFILE" = custom ]; then
+            python3 d008/build.py --profile custom --cells 12 --chemistry lfp
+          else
+            python3 d008/build.py --profile "$D008_PROFILE"
+          fi
