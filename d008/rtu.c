@@ -69,7 +69,7 @@ static unsigned maintenance(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *o
         if (cmd==RTU_MAINT_RENEW || cmd==RTU_MAINT_QUERY) {put(out+4,s->token); put(out+6,RTU_MAINT_LEASE_SECONDS); length=8;}
         else if (cmd==RTU_MAINT_CLOSE) {s->token=0; s->received=0; s->staging_sn=false;}
         else if (cmd==RTU_MAINT_FRAGMENT) {
-            if (n<10 || !p[6] || p[6]>RTU_MAINT_FRAGMENT_MAX || n!=RTU_MULTI_OVERHEAD+p[6] || p[5]!=s->received ||
+            if (n<10 || !p[6] || p[6]>RTU_MAINT_FRAGMENT_MAX || n!=(unsigned)RTU_MULTI_OVERHEAD+p[6] || p[5]!=s->received ||
                 p[6]+s->received>sizeof(s->frame)) out[3]=MAINT_BAD_FRAME;
             else {
                 memcpy(s->frame+s->received,p+7,p[6]); s->received+=p[6];
