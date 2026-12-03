@@ -118,13 +118,12 @@ static unsigned report(unsigned index)
 {
     const Sample *s=&device.sample;
     const Config *c=&device.config;
-    bool ok=device.valid || device.sample_readable;
-    bool extremes=device.valid || (device.sample_readable && s->cells_valid);
+    bool ok=device.valid;
+    bool extremes=ok;
     unsigned hot=s->temp_x10[NTC_BAT1], cold=s->temp_x10[NTC_BAT2];
     if (cold>hot) {unsigned t=hot; hot=cold; cold=t;}
     if (index<32) {
-        if (index>=24 || (index>=c->cells &&
-                         (!device.sample_readable || !(s->cells_valid&(1ul<<index))))) return NO_CELL;
+        if (index>=24 || index>=c->cells) return NO_CELL;
         return ok?s->mv[index]:0;
     }
     switch (index) {

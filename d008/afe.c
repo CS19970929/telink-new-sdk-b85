@@ -4,9 +4,7 @@
 #include <string.h>
 
 enum {
-    ADC_DONE = DVC_STATUS_CC2_DONE | DVC_STATUS_VADC_DONE,
-    CELL_MIN_MV = 500, CELL_MAX_MV = 4800,
-    PACK_MIN_MV = 8000, PACK_MAX_MV = 120000
+    ADC_DONE = DVC_STATUS_CC2_DONE | DVC_STATUS_VADC_DONE
 };
 
 /* 冷启动使用局部配置。运行中恢复才使用这一份临时进度。 */
@@ -655,29 +653,21 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     next.ma=next.calibrated_ma;
     if (next.ma > -CURRENT_DEADBAND_MA && next.ma < CURRENT_DEADBAND_MA) next.ma=0;
     next.min_mv = UINT16_MAX;
-    bool complete=true;
-    for (unsigned start=0;start<24;start+=8) {
+    /* 只处理产品配置内的电芯；读到零伏也必须参与保护。 */
+    for (unsigned start=0;start<c->cells;start+=8) {
         if (!dvc_read(DVC_REG_CELL1+start*2,cells,sizeof(cells))) return AFE_ERROR;
         for (unsigned j=0;j<8;++j) {
             unsigned i = start+j;
             uint16_t mv = (be16(&cells[2*j])+5u)/10u;
-            bool plausible=mv>=CELL_MIN_MV && mv<=CELL_MAX_MV;
-            complete&=i<c->cells?plausible:mv<CELL_MIN_MV;
+            if (i>=c->cells) break;
             next.mv[i]=mv;
-            if (!plausible) continue;
-            next.cells_valid|=1ul<<i;
             next.sum_mv+=mv;
             if (mv < next.min_mv) {next.min_mv = mv; next.min_index = i;}
             if (mv > next.max_mv) {next.max_mv = mv; next.max_index = i;}
         }
     }
-    if (!complete) {
-        /* 电芯集合不完整时，总压采用独立采集的 VTP，LSB 为 12.8 mV。 */
-        uint32_t pack_mv=((uint32_t)be16(header+7)*128u+5u)/10u;
-        next.sum_mv=pack_mv>=PACK_MIN_MV && pack_mv<=PACK_MAX_MV?pack_mv:0;
-    }
     *out = next;
-    return complete?AFE_OK:AFE_PARTIAL;
+    return AFE_OK;
 }
 
 bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms)

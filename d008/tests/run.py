@@ -21,7 +21,7 @@ CASES = {
 }
 LIFECYCLE_SCENARIOS = (
     (), ("cold-init",), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",),
-    ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
+    ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",), ("sleep-zero",),
     ("ota-priority",),
 )
 

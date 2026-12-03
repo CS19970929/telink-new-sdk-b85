@@ -44,7 +44,7 @@ static bool ota_in_progress(void)
 
 static void invalidate_sampling(void)
 {
-    device.valid = device.sample_readable = device.hw_applied = false;
+    device.valid = device.hw_applied = false;
     config_holding = false;
     current_seen = soc_resting = false;
     sleep_tracking = 0;
@@ -261,7 +261,7 @@ static void silence(uint32_t ms)
 {
     /* 随后完全停止 I²C 访问，连诊断和读请求也不得喂到硬件 WDT。 */
     (void)afe_disable_outputs(ms);
-    device.valid=device.sample_readable=device.hw_applied=false; device.afe_fault=true;
+    device.valid=device.hw_applied=false; device.afe_fault=true;
     config_holding=false;
     device.outputs=(Outputs){0};
     current_seen=false; control_gap(&device.control);
@@ -318,7 +318,7 @@ uint16_t device_mos_status(void)
     /* 总授权、通信门禁、总线静默、故障锁存、采样合格、电芯采样不完整。 */
     return (device.configured?0x0001u:0u) | (!device.valid?0x0002u:0u) |
         ((mode>=QUIET)?0x0004u:0u) | (device.afe_fault?0x0008u:0u) |
-        (device.valid?0x0010u:0u) | (device.sample_readable && !device.valid?0x0020u:0u);
+        (device.valid?0x0010u:0u); /* 旧部分采样状态位保留为零。 */
 }
 
 void device_prepare_ota(void)
@@ -611,7 +611,7 @@ static void powerdown(uint32_t ms)
     mode=SHUTDOWN_SAVE;
     command_shutdown_pending=false;
     gpio_write(D008_RUN_LED_PIN,0);
-    device.valid=device.sample_readable=device.hw_applied=false;
+    device.valid=device.hw_applied=false;
     device.outputs=(Outputs){0};
     wired_stop();
     if (device.configured) history_note(2,ms);
@@ -627,14 +627,14 @@ void device_measure(uint32_t tick,uint32_t ms)
     Device *d=&device;
     if (mode>=SHUTDOWN_SAVE) return;
     /* PA0 是此装配的预留 ACC，不作为关机请求。 */
-    bool sampled=false, readable=false;
-    bool recent=d->sample_readable && ms-last_sample_ms<=MAX_SAMPLE_GAP_MS;
+    bool sampled=false;
+    bool recent=d->valid && ms-last_sample_ms<=MAX_SAMPLE_GAP_MS;
     bool continuous=recent && d->valid;
     if (!recent) control_gap(&d->control);
     if (mode==SAMPLING) {
         Sample next = {0};
         AfeResult result=afe_sample(&d->config,ms,&next);
-        if (result==AFE_OK || result==AFE_PARTIAL) {
+        if (result==AFE_OK) {
             sampled=result==AFE_OK;
             if (recent && d->valid!=sampled) control_gap(&d->control);
             d->sample=next;
@@ -643,16 +643,6 @@ void device_measure(uint32_t tick,uint32_t ms)
             if (next.alarms & IWT) {
                 if (d->afe_fault && afe_ack(IWT,&remaining) && !(remaining&IWT)) result=AFE_WAIT;
                 else result=AFE_ERROR;
-            }
-            if (result==AFE_PARTIAL) {
-                /* 串位异常仍发布可用采样。只有完整装配和回读可以授权输出。 */
-                readable=revoke_outputs(0,ms);
-                if (readable) {
-                    d->outputs=(Outputs){0};
-                    d->afe_fault=true; failing=false;
-                    if (d->configured)
-                        control_partial_voltage(&d->control,&d->config,&next,ms);
-                }
             }
             if (result==AFE_OK && sampled && !d->configured && next.fet) {
                 /* 发现驱动异常时重新发送硬关断并让 AFE watchdog 接管。 */
@@ -691,19 +681,18 @@ void device_measure(uint32_t tick,uint32_t ms)
         }
     }
     d->valid=sampled;
-    d->sample_readable=sampled || readable;
-    if (d->sample_readable) {
+    if (sampled) {
         last_sample_ms=ms;
         d->sample_tick_32k=pm_get_32k_tick();
     }
     if (!sampled) {
         current_seen=false;
-        if (!readable) control_gap(&d->control);
+        control_gap(&d->control);
         if (mode==SAMPLING && (d->outputs.reverse_modes || d->outputs.balance))
             (void)revoke_outputs(d->allowed,ms);
     }
     if (!d->configured) return;
-    bool voltage_valid=sampled && d->sample.min_mv>=500 && d->sample.max_mv<=4800;
+    bool voltage_valid=sampled;
     soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,voltage_valid,tick,ms);
     bool rest=sampled && d->sample.ma==0 &&
         d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&

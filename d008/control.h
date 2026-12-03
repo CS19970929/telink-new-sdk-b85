@@ -18,7 +18,6 @@ typedef struct {
 Outputs control_sample(Control *state, const Config *c, const Sample *s,
                        uint32_t ms, uint8_t allowed, bool current_qualified,
                        bool load_removed);
-void control_partial_voltage(Control *state, const Config *c, const Sample *s, uint32_t ms);
 uint16_t control_third(const Control *state);
 void control_acknowledged(Control *state, uint8_t ack, uint8_t alarms);
 void control_soc(Control *state,const Config *c,unsigned percent,uint32_t ms);

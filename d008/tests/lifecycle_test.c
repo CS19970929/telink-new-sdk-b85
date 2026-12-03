@@ -376,6 +376,15 @@ static void sleep_test(const char *name)
         samples_for(60000);
         assert(device.valid && !power_cut);
         samples_for(200);
+    } else if (!strcmp(name,"sleep-zero")) {
+        /* 已配置的通道读到 0 mV，不得阻止过放保护和三分钟关机。 */
+        wired_cells=device.config.cells-1;
+        samples_for(2000);
+        assert(device.valid && device.sample.min_mv==0 &&
+               (control_third(&device.control)&(1u<<UV)) && !drive);
+        samples_for(178000);
+        assert(!power_cut);
+        samples_for(2000);
     } else if (!strcmp(name,"sleep-pack")) {
         assert(device_set_soc(0,ms)==WRITE_DONE);
         samples_for(180400);
@@ -500,10 +509,10 @@ static void defaults_test(bool refresh)
     assert(restored.update_id[UPDATE_SLEEP]==3);
     powered=true;
     run_for(9000);
-    assert(device.sample_readable && !device.valid && !drive && (device_mos_status()&0x20));
-    assert(device.sample.cells_valid==0xffff && device.sample.sum_mv==51200);
+    assert(device.valid && !drive && !(device_mos_status()&0x20));
+    assert(device.sample.min_mv==0 && device.sample.sum_mv==51200);
     assert(control_third(&device.control)&(1u<<PACK_UV));
-    assert(!(control_third(&device.control)&(1u<<UV)));
+    assert(control_third(&device.control)&(1u<<UV));
     uint8_t request[]={1,3,0xd0,0,0,38,0,0}, response[256];
     RtuSession session={0};
     assert(exchange(&session,request,sizeof(request),response)==81);
@@ -639,8 +648,8 @@ int main(int argc,char **argv)
         assert(drive==15 && device.valid && device.hw_applied);
         cell_mv=0;
         samples_for(200);
-        assert(!drive && !device.valid && device.afe_fault);
-        puts("PASS AFE reset: safe fallback, watchdog silence, bus recovery and missing cell");
+        assert(!drive && device.valid && !device.afe_fault && device.sample.min_mv==0);
+        puts("PASS AFE reset: safe fallback, watchdog silence, bus recovery and zero voltage");
         return 0;
     }
 

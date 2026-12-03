@@ -9,7 +9,7 @@ typedef struct {
     Outputs outputs;
     Sample sample;
     AfeProfile hw_profile;
-    bool valid, sample_readable, configured, afe_fault, storage_fault, hw_applied;
+    bool valid, configured, afe_fault, storage_fault, hw_applied;
     uint8_t allowed, hw_error;
     uint32_t sample_tick_32k;
 } Device;

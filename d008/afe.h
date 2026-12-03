@@ -1,7 +1,7 @@
 #pragma once
 #include "product.h"
 
-typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_PARTIAL } AfeResult;
+typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE } AfeResult;
 /* AFE 实际寄存器字节，不是 Flash 格式；字段与手册地址一一对应。 */
 typedef struct {
     uint8_t ocd1_threshold;   /* 0x59 */

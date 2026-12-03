@@ -48,7 +48,7 @@ typedef struct {
 enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };
 typedef struct {
     uint16_t mv[24], min_mv, max_mv, temp_x10[NTC_COUNT];
-    uint32_t sum_mv, cells_valid;
+    uint32_t sum_mv;
     int32_t raw_ma, calibrated_ma, ma;
     uint8_t alarms, fet, min_index, max_index;
     bool current_fresh;

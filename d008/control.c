@@ -63,19 +63,6 @@ static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW]
     p->latched=flags[2];
 }
 
-void control_partial_voltage(Control *p,const Config *c,const Sample *s,uint32_t ms)
-{
-    const unsigned pack=BIT_OF(PACK_OV)|BIT_OF(PACK_UV);
-    unsigned measured=(s->sum_mv?pack:0) | (s->cells_valid?BIT_OF(OV)|BIT_OF(UV):0);
-    for (unsigned level=0;level<3;++level) p->pending[level]&=measured;
-    p->alarm[0]&=measured;
-    p->alarm[1]&=measured;
-    const int32_t values[SOC_LOW]={s->max_mv,s->min_mv,s->sum_mv/10u,s->sum_mv/10u};
-    /* 已测到的越界电芯可触发保护。恢复单体保护须重新取得完整采样。 */
-    p->hw_faults|=s->alarms & HW_ALARMS;
-    check_limits(p,c,values,measured,pack,ms);
-}
-
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
                        uint8_t allowed, bool current_qualified, bool load_removed)
 {

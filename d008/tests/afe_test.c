@@ -300,7 +300,7 @@ int main(void)
     assert(afe_sample(&config,0,&s)==AFE_WAIT);
     status=0x10; /* CC2F，电流取得新样本。 */
     wired_cells=23;
-    assert(afe_sample(&config,100,&s)==AFE_PARTIAL && s.sum_mv==73600 && s.cells_valid==0x7fffff);
+    assert(afe_sample(&config,100,&s)==AFE_OK && s.sum_mv==51200 && s.min_mv==3200 && s.mv[16]==0);
     wired_cells=16;
     assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x2a);
     status=0x40;
