@@ -12,6 +12,9 @@
 static uint8_t flash[0x10000];
 static uint8_t drive, chip[0x80];
 static uint16_t cell_mv=3200;
+static uint16_t first_mv, second_mv;
+static bool override_pair;
+static uint8_t adc_flags=0x50;
 static unsigned wired_cells=D008_CELLS;
 static int32_t cc2;
 static bool sample_error;
@@ -94,7 +97,7 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
     if (reg==0 && (n==7 || n==9)) {
         memset(data,0,n);
-        data[0]=chip[0]; data[1]=0x50;
+        data[0]=chip[0]; data[1]=adc_flags;
         uint32_t bits=(uint32_t)cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet;
         if (n==9) {
@@ -107,7 +110,10 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
         memcpy(data,therm,n);
     } else if (reg>=0x1d && reg<0x4d) {
         for (unsigned i=0;i<n;i+=2) {
-            unsigned raw=(reg-0x1d+i)/2<wired_cells?cell_mv*10u:0;
+            unsigned index=(reg-0x1d+i)/2;
+            unsigned mv=index<wired_cells?cell_mv:0;
+            if (override_pair && index<2) mv=index?second_mv:first_mv;
+            unsigned raw=mv*10u;
             data[i]=raw>>8;
             data[i+1]=raw;
         }
@@ -345,7 +351,63 @@ static void set_current(int32_t ma)
 static void sleep_test(const char *name)
 {
     const bool high=!strcmp(name,"sleep-24h"), low=!strcmp(name,"sleep-1h");
-    if (high || low) {
+    if (!strcmp(name,"sleep-read-error")) {
+        /* 总线未取得电压时，不能使用零初始化的 Sample 判定欠压。 */
+        sample_error=true;
+        samples_for(180400);
+        assert(!power_cut && advertising);
+        puts("PASS sleep-read-error: no fabricated zero voltage");
+        return;
+    } else if (!strcmp(name,"sleep-openwire") || !strcmp(name,"sleep-zero") ||
+               !strcmp(name,"sleep-partial-low") || !strcmp(name,"sleep-wait")) {
+        const bool zero=!strcmp(name,"sleep-zero");
+        const bool low=!strcmp(name,"sleep-partial-low");
+        const bool wait=!strcmp(name,"sleep-wait");
+        unsigned delay=180000u;
+        if (low) {
+            Config c=device.config;
+            c.sleep_low_minutes=1;
+            assert(device_set_config(&c)==WRITE_DONE);
+            delay=60000u;
+        }
+        cell_mv=3300;
+        override_pair=true;
+        first_mv=zero?0:low?2750:1200;
+        second_mv=zero?6500:5400;
+        samples_for(200);
+        assert(!device.valid && device.sample_readable && !drive);
+        assert(device.sample.mv[0]==first_mv && device.sample.mv[1]==second_mv);
+        assert(device.soc.state.percent==70);
+        if (wait) {
+            samples_for(89800);
+            /* 单独复位驱动采样进度，模拟尚未取得首次转换。 */
+            afe_recovery_begin(&device.config);
+            adc_flags=0;
+            samples_for(200);
+            adc_flags=0x50;
+            samples_for(delay-90200);
+        } else samples_for(delay-200);
+        assert(!power_cut && advertising);
+        if (zero) {
+            /* 即使软件/HW 欠压都未确认，原始 0 mV 仍须触发休眠。OTA 优先。 */
+            assert(!(control_third(&device.control)&((1u<<UV)|(1u<<PACK_UV))));
+            queued_ota=true;
+            samples_for(200);
+            assert(!power_cut && advertising);
+            queued_ota=false;
+        }
+        samples_for(200);
+    } else if (!strcmp(name,"sleep-uv-gap")) {
+        cell_mv=2700;
+        chip[0]|=CUV;
+        samples_for(90000);
+        sample_error=true;
+        samples_for(200);
+        sample_error=false;
+        samples_for(89800);
+        assert(device.valid && !power_cut);
+        samples_for(200);
+    } else if (high || low) {
         cell_mv=high?2950:2750;
         unsigned delay=high?86400000u:3600000u;
         samples_for(delay);

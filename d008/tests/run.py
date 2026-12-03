@@ -22,7 +22,8 @@ CASES = {
 LIFECYCLE_SCENARIOS = (
     (), ("cold-init",), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",),
     ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
-    ("ota-priority",),
+    ("sleep-openwire",), ("sleep-zero",), ("sleep-partial-low",), ("sleep-wait",),
+    ("sleep-uv-gap",), ("sleep-read-error",), ("ota-priority",),
 )
 
 def main():
