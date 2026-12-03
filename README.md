@@ -98,8 +98,8 @@ Classic 自动模式在 ATT MTU 65 选择 `LegacyFast`，每个标准包传 16 B
 
 ### 复测入口及未验项
 
-- 在 VS Code 打开独立工作树 `d008-clean-rebuild`，按 `Ctrl+Shift+B` 进入 D008 配置窗口。串数、电池类型、额定容量、一线通协议和刷新编号均从 [build_config.json](d008/build_config.json) 载入。修改后点「保存源码配置」，在 Git 查看配置差异并提交。配置、保护默认值和 SDK 所用源码均提交后，可选择「编译 BIN」或「编译并 OTA」。默认配置为 16S 铁锂、20 Ah、锂神扩展，普通 OTA 保参。
-- 改串数、改电芯类型或重刷板上默认值时，勾选「启动后刷新镜像默认参数」。留空的刷新编号在保存时生成并写入配置，也可指定大于板上回执的编号。每次新刷新请求使用新编号。导出的 BIN 文件名包含 Git 短提交号，启用刷新时追加 `-defaults-<编号>`。构建终端输出完整提交号和 BIN 的 SHA256。
+- 在 VS Code 打开独立工作树 `d008-clean-rebuild`，按 `Ctrl+Shift+B` 进入 D008 配置窗口。串数、电池类型、额定容量、一线通协议和默认参数刷新开关均从 [build_config.json](d008/build_config.json) 载入。修改后点「保存源码配置」，在 Git 查看配置差异并提交。配置、保护默认值和 SDK 所用源码均提交后，可选择「编译 BIN」或「编译并 OTA」。默认配置为 16S 铁锂、20 Ah、锂神扩展，普通 OTA 保参。
+- 改串数、改电芯类型或重刷板上默认值时，勾选「启动后一次性刷新镜像默认参数」（`refresh_defaults: true`，编译宏 `D008_REFRESH_DEFAULTS=1`）。修改 `config_defaults()` 后保存源码配置、提交 Git、编译 OTA；以 Git 短提交号 Build ID 判断一次性刷新，不再手工填编号。同一镜像重复启动或升级保留客户后续改参。普通升级取消勾选。启用刷新时导出的 BIN 文件名追加 `-refresh-defaults`；构建终端输出完整提交号和 BIN 的 SHA256。
 - 「编译并 OTA」会先把本次校验通过的 BIN 放到 `bin/`，再交给已安装的 Android Sender。手机需要已配对的 ADB（USB 或无线调试）。用项目安卓 App 连接待升级的 D008，保持连接后点「编译并 OTA」。App 对同一连接请求官方 Telink BLE OTA。未连接 BMS 时固件进入收件箱，可在 App 选择目标和确认升级。也可把 `bin/` 的 BIN 复制到手机，在 App 的「固件升级与其他工具」中手动选择。Windows Sender 的安装路径可通过 `BMS_ANDROID_SENDER` 覆盖。
 - `python -B d008/tests/run.py` 运行主机回归。`python -B d008/build.py` 按已保存的配置生成 ELF/MAP，产物位于 Windows 用户临时目录。仅链接 ELF 时可临时覆盖，例如 `--profile 16s-lfp --sif lishen`。覆盖值与源码不同时将 ELF 标记为开发构建。当前构建矩阵见 [产品替换与实板验收](docs/D008_REPLACEMENT.md)。
 - 当前构建只提供正式固件，台架开关及注入寄存器已移除。历史台架的 SOC 注入、Flash 加速轮转、波形回读和 OTA 中断工具可从提交 `1dcad260` 复现。

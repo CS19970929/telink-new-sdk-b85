@@ -108,10 +108,12 @@ static bool load_config(void)
     if (state != STORE_VALID)
         selected = defaults;
 
-    /* 兼容旧 CONFIG V4：退役出厂代号不触发续做或额外写入。 */
-    selected.reserved = 0;
+    /* 旧出厂代号忽略；已提交的 Build ID 回执必须跨普通升级保留。 */
+    if (selected.reserved != CONFIG_BUILD_RECEIPT_TAG)
+        selected.reserved = 0;
     Config updated = selected;
-    defaults_pending = config_apply_defaults(&updated, &defaults, D008_DEFAULTS_ID);
+    defaults_pending = D008_REFRESH_DEFAULTS && !D008_BUILD_DIRTY &&
+        config_apply_defaults(&updated, &defaults, D008_BUILD_ID);
     bool changed = defaults_pending;
     changed |= config_apply_updates(&updated);
     if (changed && config_valid(&updated)) {

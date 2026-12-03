@@ -42,7 +42,7 @@ typedef struct {
     int32_t offset_ma, gain_ppm;
     uint8_t sn[32];
     uint32_t update_id[CONFIG_UPDATE_COUNT];
-    uint32_t reserved; /* CONFIG V4 末尾保留位，原出厂代号已退役。 */
+    uint32_t reserved; /* CONFIG V4 原保留位：区分 Build ID 回执与旧数字回执。 */
 } Config;
 
 enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };
@@ -56,6 +56,8 @@ typedef struct {
 
 bool limit_low(unsigned index);
 void config_defaults(Config *c, unsigned cells, bool nmc);
-bool config_apply_defaults(Config *c, const Config *defaults, uint32_t id);
+/* 偶数标记，不触发旧固件的奇数出厂事务。 */
+#define CONFIG_BUILD_RECEIPT_TAG 0x44384202u
+bool config_apply_defaults(Config *c, const Config *defaults, uint32_t build_id);
 bool config_apply_updates(Config *c);
 bool config_valid(const Config *c);

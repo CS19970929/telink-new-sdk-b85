@@ -176,11 +176,14 @@ static void defaults_commit(void)
         assert(!memcmp(flash+4096,baseline+4096,sizeof(flash)-4096));
         assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==(committed?23:16));
         assert(loaded.update_id[UPDATE_DEFAULTS]==(committed?42u:0u));
+        assert(loaded.reserved==(committed?CONFIG_BUILD_RECEIPT_TAG:0u));
         if (!committed) assert(config_apply_defaults(&loaded,&next,42));
         assert(store_append(CONFIG_DATA,&loaded,sizeof(loaded)));
         assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==23);
         assert(!config_apply_defaults(&loaded,&before,42));
-        assert(!config_apply_defaults(&loaded,&before,41));
+        /* 身份不是递增编号；不同且较小的 Build ID 也执行一次。 */
+        assert(config_apply_defaults(&loaded,&before,41));
+        assert(!config_apply_defaults(&loaded,&next,41));
     }
     puts("NOR: defaults and receipt commit atomically across sector rollover and interruption");
 }

@@ -99,12 +99,15 @@ bool config_valid(const Config *c)
         c->balance_start_mv > c->balance_stop_mv && c->balance_start_mv <= 1000;
 }
 
-bool config_apply_defaults(Config *c, const Config *defaults, uint32_t id)
+bool config_apply_defaults(Config *c, const Config *defaults, uint32_t build_id)
 {
-    if (id<=c->update_id[UPDATE_DEFAULTS]) return false;
-    /* 从串数到低压休眠采用镜像默认值。生产校准、SN 和事务回执随原记录保留。 */
+    /* 旧递增编号不是固件身份，首次启用刷新必须忽略旧编号。 */
+    if (c->reserved==CONFIG_BUILD_RECEIPT_TAG &&
+        c->update_id[UPDATE_DEFAULTS]==build_id) return false;
+    /* 从串数到低压休眠采用镜像默认值。生产校准、SN 和其他任务回执保留。 */
     memcpy(c,defaults,offsetof(Config,offset_ma));
-    c->update_id[UPDATE_DEFAULTS]=id;
+    c->reserved=CONFIG_BUILD_RECEIPT_TAG;
+    c->update_id[UPDATE_DEFAULTS]=build_id;
     return true;
 }
 

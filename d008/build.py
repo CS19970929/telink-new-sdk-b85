@@ -28,7 +28,7 @@ class BuildConfig:
     chemistry: str
     capacity_dah: int
     sif: str
-    defaults_id: int
+    refresh_defaults: bool
 
     def __post_init__(self):
         if self.chemistry not in CHEMISTRIES:
@@ -40,8 +40,8 @@ class BuildConfig:
             raise ValueError("额定容量超限（0.1～1000.0 Ah）")
         if self.sif not in PROTOCOLS:
             raise ValueError("一线通协议无效")
-        if type(self.defaults_id) is not int or not 0 <= self.defaults_id <= 0xffffffff:
-            raise ValueError("默认参数刷新编号须在 0～4294967295 内")
+        if type(self.refresh_defaults) is not bool:
+            raise ValueError("refresh_defaults 须为 true 或 false")
 
 
 def load_config():
@@ -75,7 +75,7 @@ def resolve_config(args, saved):
     elif args.profile:
         count, chemistry = args.profile.split("s-")
         cells = int(count)
-    overrides = {name: getattr(args, name) for name in ("capacity_dah", "sif", "defaults_id")
+    overrides = {name: getattr(args, name) for name in ("capacity_dah", "sif")
                  if getattr(args, name) is not None}
     return replace(saved, cells=cells, chemistry=chemistry, **overrides)
 
@@ -93,7 +93,6 @@ def main():
     parser.add_argument("--cells", type=int)
     parser.add_argument("--chemistry", choices=CHEMISTRIES)
     parser.add_argument("--capacity-dah", type=int, help="默认容量（0.1 Ah）")
-    parser.add_argument("--defaults-id", type=int, help="非零时请求按镜像刷新默认参数")
     parser.add_argument("--sif", choices=PROTOCOLS)
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--image", type=Path, help="按指定路径导出 BIN，已有文件时拒绝覆盖")
@@ -155,7 +154,7 @@ def main():
              "-finline-small-functions", "-fms-extensions", "-DCHIP_TYPE=1",
              "-include", str(APP / "board.h")]
     flags.extend([f"-DD008_CELLS={config.cells}", f"-DD008_NMC={int(config.chemistry == 'nmc')}",
-                  f"-DD008_CAPACITY_DAH={config.capacity_dah}", f"-DD008_DEFAULTS_ID={config.defaults_id}u",
+                  f"-DD008_CAPACITY_DAH={config.capacity_dah}", f"-DD008_REFRESH_DEFAULTS={int(config.refresh_defaults)}",
                   f"-DD008_LISHEN={int(config.sif != 'a133')}",
                   f"-DD008_LISHEN_EXTENDED={int(config.sif == 'lishen-extended')}",
                   "-DAPP_FLASH_PROTECTION_ENABLE=1",
@@ -180,7 +179,7 @@ def main():
         raise SystemExit("目标超出 TLSR8251 的 RAM 或 APP 槽")
     if make_image:
         import zlib
-        suffix = f"-defaults-{config.defaults_id}" if config.defaults_id else ""
+        suffix = "-refresh-defaults" if config.refresh_defaults else ""
         filename = f"d008-{config.cells}s-{config.chemistry}-{config.sif}-{revision}{suffix}.bin"
         image = out / filename
         run([tool("objcopy"), "-O", "binary", str(elf), str(image)])

@@ -46,7 +46,7 @@ def main():
                 policy = ["-DD008_SOC_UPDATE_ID=11", "-DD008_SOC_UPDATE_PERCENT=37",
                           "-DD008_CYCLE_UPDATE_ID=12", "-DD008_CYCLE_UPDATE_COUNT=42"]
             if name == "lifecycle_refresh":
-                policy = ["-DD008_DEFAULTS_ID=17", "-DD008_CAPACITY_DAH=240"]
+                policy = ["-DD008_REFRESH_DEFAULTS=1", "-DD008_BUILD_ID=17u", "-DD008_BUILD_DIRTY=0", "-DD008_CAPACITY_DAH=240"]
             if case == "afe":
                 policy = [f"-DD008_ENABLE_ZERO_CALIBRATION={int(name == 'afe_zero_enabled')}"]
             if case == "dvc_profile":

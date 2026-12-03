@@ -451,6 +451,7 @@ static void defaults_test(bool refresh)
     old.gain_ppm=998000;
     memcpy(old.sn,"D008",4);
     old.update_id[UPDATE_SLEEP]=3;
+    old.update_id[UPDATE_DEFAULTS]=17; /* 旧数字恰好等于新 Build ID，也必须首次刷新。 */
     assert(store_open_config(&restored)==STORE_BLANK);
     assert(store_append(CONFIG_DATA,&old,sizeof(old)));
     Soc prior={0};
@@ -493,7 +494,7 @@ static void defaults_test(bool refresh)
     fail_verify=true; /* 提交后读回丢失，重扫已提交的 23 串记录。 */
     run_for(12500);
     assert(device.configured && !drive && advertising);
-    assert(store_open_config(&restored)==STORE_VALID && restored.update_id[UPDATE_DEFAULTS]==17);
+    assert(store_open_config(&restored)==STORE_VALID && restored.update_id[UPDATE_DEFAULTS]==17 && restored.reserved==CONFIG_BUILD_RECEIPT_TAG);
     assert(restored.cells==23 && restored.capacity_dah==240 && restored.sw[PACK_OV].alarm1==8050);
     assert(restored.offset_ma==123 && restored.gain_ppm==998000 && !memcmp(restored.sn,"D008",4));
     assert(restored.update_id[UPDATE_SLEEP]==3);

@@ -1,8 +1,18 @@
 #pragma once
 
-/* 镜像携带的新编号随默认 CONFIG 一起提交。0 表示普通保参升级。 */
-#ifndef D008_DEFAULTS_ID
-#define D008_DEFAULTS_ID 0u
+/* 正式镜像默认参数刷新：0 保参，1 按 Git Build ID 一次性刷新。
+ * 正式构建由 build_config.json 的 refresh_defaults 传入。 */
+#ifndef D008_REFRESH_DEFAULTS
+#define D008_REFRESH_DEFAULTS 0
+#endif
+#if D008_REFRESH_DEFAULTS != 0 && D008_REFRESH_DEFAULTS != 1
+#error D008_REFRESH_DEFAULTS must be 0 or 1
+#endif
+#ifndef D008_BUILD_ID
+#define D008_BUILD_ID 0u
+#endif
+#ifndef D008_BUILD_DIRTY
+#define D008_BUILD_DIRTY 1
 #endif
 
 /* 已发布编号绑定固定值。保留需要跨版本直达的旧任务。普通固件留空。 */
