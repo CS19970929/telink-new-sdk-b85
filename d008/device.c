@@ -16,7 +16,7 @@ static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
 static uint8_t sleep_tracking;
-enum { SLEEP_UV=4, UV_SHUTDOWN_MS=180000, MAX_SAMPLE_GAP_MS=1000 };
+enum { SLEEP_UV=4, UV_SHUTDOWN_MS=180000 };
 static uint32_t service_ms, command_shutdown_ms, soc_space_ms;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
@@ -28,9 +28,7 @@ static void silence(uint32_t ms);
 static void save_initial_config(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
-enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_MS = 500 };
-static uint32_t last_sample_ms, last_current_ms;
-static bool current_seen;
+enum { COMMAND_REPLY_MS = 500 };
 static bool soc_init_pending;
 static uint32_t soc_retry_ms, soc_rest_ms;
 static bool soc_resting;
@@ -46,9 +44,9 @@ static void invalidate_sampling(void)
 {
     device.valid = device.hw_applied = false;
     config_holding = false;
-    current_seen = soc_resting = false;
+    soc_resting = false;
     sleep_tracking = 0;
-    control_gap(&device.control);
+    control_sample_interrupted(&device.control);
 }
 
 static void begin_recovery(void)
@@ -264,14 +262,8 @@ static void silence(uint32_t ms)
     device.valid=device.hw_applied=false; device.afe_fault=true;
     config_holding=false;
     device.outputs=(Outputs){0};
-    current_seen=false; control_gap(&device.control);
+    control_sample_interrupted(&device.control);
     mode=QUIET; quiet_ms=ms; failing=false;
-}
-
-static bool current_qualified(uint32_t ms)
-{
-    /* 正常 CC2 转换慢于 MCU 采样周期。允许短暂复用，失败或超龄即撤销。 */
-    return current_seen && ms-last_current_ms <= CURRENT_MAX_AGE_MS;
 }
 
 static bool revoke_outputs(uint8_t allowed,uint32_t ms)
@@ -292,11 +284,8 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 
 bool device_refresh_hw(void)
 {
-    if (mode!=SAMPLING || !device.configured || !device.hw_applied || update_active()) return false;
-    if (afe_read_profile(&device.config,&device.hw_profile)) return true;
-    device.hw_error=4;
-    silence(service_ms);
-    return false;
+    /* hw_profile 在配置完成时已读回核验。只读请求不得改变 MOS 或 AFE 状态。 */
+    return device.configured && device.hw_applied && !update_active();
 }
 
 bool device_busy(void)
@@ -358,7 +347,7 @@ static void save_initial_config(uint32_t ms)
             device.allowed = CHARGE | DISCHARGE;
 
         if (memcmp(&previous, &device.config, sizeof(previous))) {
-            control_gap(&device.control);
+            control_sample_interrupted(&device.control);
             sleep_tracking = 0;
             if (mode == SAMPLING && hardware_changed(&previous, &device.config)) {
                 if (!afe_confirm_off(ms)) {
@@ -539,7 +528,7 @@ WriteResult device_set_config(const Config *c)
     config_committed = true;
     init_storage_pending = defaults_pending = false;
     config_attempts = 0;
-    control_gap(&device.control);
+    control_sample_interrupted(&device.control);
     if (!hardware) return WRITE_DONE;
 
     /* 在线硬件改参只写变化的保护字节；RTU 等待实际读回。 */
@@ -560,9 +549,8 @@ WriteResult device_restore(unsigned group,uint32_t ms)
     if (group<RESET_SW || group>RESET_CYCLE) return WRITE_FAILED;
     if (command_shutdown_pending || ota_in_progress() ||
         !device.configured || mode>=SHUTDOWN_SAVE) return WRITE_FAILED;
-    if (mode!=SAMPLING || !device.valid)
-        return device.hw_error==4 ? WRITE_FAILED : WRITE_DEFERRED;
     if (group==RESET_SOC) {
+        if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
         if (!soc_resting || ms-soc_rest_ms<5000) return WRITE_FAILED;
         return device_set_soc(soc_estimate(&device.config,&device.sample),ms);
     }
@@ -628,17 +616,13 @@ void device_measure(uint32_t tick,uint32_t ms)
     if (mode>=SHUTDOWN_SAVE) return;
     /* PA0 是此装配的预留 ACC，不作为关机请求。 */
     bool sampled=false;
-    bool recent=d->valid && ms-last_sample_ms<=MAX_SAMPLE_GAP_MS;
-    bool continuous=recent && d->valid;
-    if (!recent) control_gap(&d->control);
+    bool continuous=d->valid;
     if (mode==SAMPLING) {
         Sample next = {0};
         AfeResult result=afe_sample(&d->config,ms,&next);
         if (result==AFE_OK) {
-            sampled=result==AFE_OK;
-            if (recent && d->valid!=sampled) control_gap(&d->control);
+            sampled=true;
             d->sample=next;
-            if (sampled && next.current_fresh) {last_current_ms=ms; current_seen=true;}
             uint8_t remaining;
             if (next.alarms & IWT) {
                 if (d->afe_fault && afe_ack(IWT,&remaining) && !(remaining&IWT)) result=AFE_WAIT;
@@ -651,7 +635,7 @@ void device_measure(uint32_t tick,uint32_t ms)
             }
             if (result==AFE_OK && sampled && d->configured) {
                 Outputs out=control_sample(&d->control,&d->config,&next,ms,(ota_in_progress() || config_holding)?0:d->allowed,
-                                           current_qualified(ms),gpio_read(GPIO_PB1)!=0);
+                                           gpio_read(GPIO_PB1)!=0);
                 bool changing=d->outputs.drive!=out.drive;
                 bool closing=(d->outputs.drive & ~out.drive)!=0;
                 bool output_ok=afe_outputs(out.drive,out.balance,ms);
@@ -682,15 +666,10 @@ void device_measure(uint32_t tick,uint32_t ms)
     }
     d->valid=sampled;
     if (sampled) {
-        last_sample_ms=ms;
         d->sample_tick_32k=pm_get_32k_tick();
     }
-    if (!sampled) {
-        current_seen=false;
-        control_gap(&d->control);
-        if (mode==SAMPLING && (d->outputs.reverse_modes || d->outputs.balance))
-            (void)revoke_outputs(d->allowed,ms);
-    }
+    /* 一次普通读失败不改变已确认保护或输出。持续失联和不安全回读走 silence。 */
+    if (!sampled) control_sample_interrupted(&d->control);
     if (!d->configured) return;
     bool voltage_valid=sampled;
     soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,voltage_valid,tick,ms);
@@ -732,21 +711,9 @@ bool device_set_allowed(uint8_t allowed,uint32_t ms)
     if (ota_in_progress() || mode>=SHUTDOWN_SAVE || allowed>(CHARGE|DISCHARGE) || (allowed && !device.configured)) return false;
     uint8_t previous=device.allowed;
     if (allowed==previous) return true;
-    bool fresh=mode==SAMPLING && device.valid && ms-last_sample_ms<=OUTPUT_SAMPLE_MAX_AGE_MS &&
-        current_qualified(ms);
-    if ((allowed & ~previous) && (!fresh || config_holding)) return false;
-    /* 关闭请求即使没有新样本也生效。静默期保存请求，保持总线关闭。 */
+    /* 关闭立即生效；开启只提交许可，由下一次成功采样后的保护周期决定。 */
     device.allowed=allowed;
-    if (!fresh || config_holding) return mode!=SAMPLING || revoke_outputs(allowed,ms);
-    Outputs next=control_sample(&device.control,&device.config,&device.sample,ms,allowed,
-                                true,gpio_read(GPIO_PB1)!=0);
-    if (!afe_outputs(next.drive,next.balance,ms) || !afe_read_fets(&device.sample.fet) ||
-        (!(next.drive&2u) && (device.sample.fet&CHARGE)) ||
-        (!(next.drive&8u) && (device.sample.fet&DISCHARGE))) {
-        device.allowed &= previous;
-        silence(ms);
-        return false;
-    }
-    device.outputs=next;
+    if ((previous & ~allowed) && mode==SAMPLING)
+        return revoke_outputs(allowed,ms);
     return true;
 }

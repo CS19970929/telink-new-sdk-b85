@@ -647,7 +647,6 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
         if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i])) return AFE_ERROR;
     next.alarms = header[0];
     next.fet = header[6] & DVC_FET_MAIN_FEEDBACK;
-    next.current_fresh = (flags & DVC_STATUS_CC2_DONE) != 0;
     next.raw_ma=raw_current(header);
     next.calibrated_ma=calibrated_current(c,next.raw_ma);
     next.ma=next.calibrated_ma;

@@ -646,6 +646,12 @@ int main(int argc,char **argv)
         assert(reads==dvc_reads); /* 查询和采样均不能越过静默期。 */
         run_for(5000);
         assert(drive==15 && device.valid && device.hw_applied);
+        sample_error=true;
+        samples_for(200);
+        assert(drive==15 && !device.afe_fault);
+        sample_error=false;
+        samples_for(200);
+        assert(drive==15 && device.valid);
         cell_mv=0;
         samples_for(200);
         assert(!drive && device.valid && !device.afe_fault && device.sample.min_mv==0);

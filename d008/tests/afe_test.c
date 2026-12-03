@@ -170,7 +170,7 @@ static void charger_wake(const Config *config)
     assert(afe_sample(config,200,&sample)==AFE_WAIT);
     status=0x90;
     assert(afe_sample(config,400,&sample)==AFE_OK);
-    assert(sample.current_fresh && sample.calibrated_ma==-3000 && (sample.alarms&SCD));
+    assert(sample.calibrated_ma==-3000 && (sample.alarms&SCD));
 
 #if D008_ENABLE_ZERO_CALIBRATION
     /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
@@ -302,9 +302,9 @@ int main(void)
     wired_cells=23;
     assert(afe_sample(&config,100,&s)==AFE_OK && s.sum_mv==51200 && s.min_mv==3200 && s.mv[16]==0);
     wired_cells=16;
-    assert(afe_sample(&config,200,&s)==AFE_OK && s.current_fresh && measure_mode==0x2a);
+    assert(afe_sample(&config,200,&s)==AFE_OK && measure_mode==0x2a);
     status=0x40;
-    assert(afe_sample(&config,400,&s)==AFE_OK && !s.current_fresh);
+    assert(afe_sample(&config,400,&s)==AFE_OK);
     assert(s.min_mv==3200 && s.max_mv==3200 && s.ma==0 && s.alarms==1);
 
     /* 实板 GP1 超过 V1P8。GP2～GP4 与两个单体块仍须读出。 */

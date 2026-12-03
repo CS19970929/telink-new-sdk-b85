@@ -7,13 +7,11 @@ enum { REVERSE_MA = DVC_DIODE_THRESHOLD_UV * 1000u / SHUNT_UOHM,
        LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
 enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4 };
 
-void control_gap(Control *p)
+void control_sample_interrupted(Control *p)
 {
     p->pending[0]=p->pending[1]=p->pending[2]=0;
-    p->alarm[0]=p->alarm[1]=0;
     p->load_seen=false;
     p->voltage_recovering=0;
-    p->balance_held = 0;
 }
 
 void control_acknowledged(Control *p, uint8_t ack, uint8_t alarms)
@@ -64,7 +62,7 @@ static void check_limits(Control *p,const Config *c,const int32_t value[SOC_LOW]
 }
 
 Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms,
-                       uint8_t allowed, bool current_qualified, bool load_removed)
+                       uint8_t allowed, bool load_removed)
 {
     Outputs out = {0};
     uint16_t cold = s->temp_x10[NTC_BAT1], hot = s->temp_x10[NTC_BAT2];
@@ -75,17 +73,16 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     };
     p->hw_faults |= s->alarms & HW_ALARMS;
     uint8_t alarms = s->alarms | p->hw_faults;
-    bool reverse_charge = current_qualified && s->calibrated_ma < -REVERSE_MA;
-    bool reverse_discharge = current_qualified && s->calibrated_ma > REVERSE_MA;
-    if (load_removed && current_qualified && !(s->fet & DISCHARGE) &&
+    bool reverse_charge = s->calibrated_ma < -REVERSE_MA;
+    bool reverse_discharge = s->calibrated_ma > REVERSE_MA;
+    if (load_removed && !(s->fet & DISCHARGE) &&
         !reverse_charge && !reverse_discharge) {
         if (!p->load_seen) {p->load_seen = true; p->load_since = ms;}
     } else p->load_seen = false;
     bool released = p->load_seen && ms-p->load_since >= LOAD_RELEASE_MS;
-    bool current_fresh = current_qualified && s->current_fresh;
     unsigned recoverable=~(BIT_OF(CHARGE_OC)|BIT_OF(DISCHARGE_OC));
-    if (current_fresh && reverse_discharge) recoverable|=BIT_OF(CHARGE_OC);
-    if (current_fresh && (released || reverse_charge)) recoverable|=BIT_OF(DISCHARGE_OC);
+    if (reverse_discharge) recoverable|=BIT_OF(CHARGE_OC);
+    if ((released || reverse_charge)) recoverable|=BIT_OF(DISCHARGE_OC);
     check_limits(p,c,value,BIT_OF(SOC_LOW)-1,recoverable,ms);
     const uint8_t voltage_flags[]={COV,CUV};
     const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
@@ -101,8 +98,8 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
             if (ms-p->voltage_since[i]>=recover_ms[i]) out.ack|=flag;
         }
     }
-    if (current_fresh && (reverse_charge || released)) out.ack |= OCD|SCD;
-    if (current_fresh && reverse_discharge) out.ack |= OCC;
+    if ((reverse_charge || released)) out.ack |= OCD|SCD;
+    if (reverse_discharge) out.ack |= OCC;
     out.ack &= alarms;
     out.full_trip = (alarms & COV) || (p->latched & (BIT_OF(OV)|BIT_OF(PACK_OV)));
     out.empty_trip = (alarms & CUV) || (p->latched & (BIT_OF(UV)|BIT_OF(PACK_UV)));
@@ -111,6 +108,8 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         BIT_OF(CHARGE_HOT)|BIT_OF(CHARGE_COLD);
     const unsigned discharge_faults = BIT_OF(UV)|BIT_OF(PACK_UV)|BIT_OF(DISCHARGE_OC)|
         BIT_OF(DISCHARGE_HOT)|BIT_OF(DISCHARGE_COLD);
+    /* 既有极端电压硬安全边界：真实零伏电芯禁止直接恢复充电。
+     * 这不是采样有效性条件，正常三级保护和休眠仍照常运行。 */
     bool common = s->min_mv < 500 || s->max_mv > 4800 ||
         (p->latched & (BIT_OF(MOS_HOT)|BIT_OF(CELL_DELTA))) || (alarms & (IWT|SCD));
     bool chg = (allowed & CHARGE) && !(p->latched & charge_faults) && !(alarms & (OCC|COV));
@@ -118,8 +117,8 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
 
     if (!common && (chg || dsg)) {
         /* 单侧保护可用 AFE 自主续流。上位机单关须有有效反向电流才放行。 */
-        bool auto_charge = current_qualified && (allowed & CHARGE);
-        bool auto_discharge = current_qualified && (allowed & DISCHARGE);
+        bool auto_charge = (allowed & CHARGE);
+        bool auto_discharge = (allowed & DISCHARGE);
         unsigned cm = chg || reverse_discharge ? 3u : (auto_charge ? 2u : 0u);
         unsigned dm = dsg || reverse_charge ? 3u : (auto_discharge ? 2u : 0u);
         out.drive = (dm << 2) | cm;
