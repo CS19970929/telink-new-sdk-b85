@@ -142,7 +142,7 @@ void soc_sample(Soc *p, const Config *c, const Sample *s, const Outputs *o,
     } else {
         /* 已经开始的端点确认允许电流归零；反向电流或电压恢复则取消。 */
         unsigned candidate=0;
-        if (ma<=0 && (ma<0 || p->pending_endpoint==SOC_FULL || p->was_charging) &&
+        if (ma<=0 && (ma<0 || p->pending_endpoint==SOC_FULL || (p->was_charging && o->full_trip)) &&
             (s->max_mv>=c->full_mv || o->full_trip))
             candidate=SOC_FULL;
         else if (ma>=0 && (ma>0 || p->pending_endpoint==SOC_EMPTY) &&
