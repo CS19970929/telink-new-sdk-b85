@@ -2,7 +2,7 @@ name: D008 固件验证
 
 on:
   push:
-    branches: [refactor/d008-production]
+    branches: [refactor/d008-production, refactor/d008-bms-minimal]
   pull_request:
     branches: [refactor/d008-production]
   workflow_dispatch:
@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: D008 当前源码主机回归
+        run: python d008/tests/run.py
       - name: D008 主机回归
         run: python tests/run_host_regression.py
       - name: 可移植核心与 Sanitizer

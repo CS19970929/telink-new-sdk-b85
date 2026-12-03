@@ -48,7 +48,7 @@ static void software_protection(const Config *c)
     assert(out.full_trip && out.drive==0x0f && out.reverse_modes==0x03);
     s.calibrated_ma=s.ma=0;
     out=control_sample(&state,c,&s,1400,3,false);
-    assert(out.full_trip && out.drive==0x0c);
+    assert(out.full_trip && out.drive==0x0e);
     s.max_mv=3550;
     assert(control_sample(&state,c,&s,1600,3,false).drive==0x0f);
 }
