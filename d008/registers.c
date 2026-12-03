@@ -120,7 +120,10 @@ static unsigned report(unsigned index)
     const Config *c=&device.config;
     bool ok=device.valid;
     bool extremes=ok;
+    const unsigned bat_bad=s->temp_faults&3u;
     unsigned hot=s->temp_x10[NTC_BAT1], cold=s->temp_x10[NTC_BAT2];
+    if (bat_bad==1) hot=cold;
+    if (bat_bad==2) cold=hot;
     if (cold>hot) {unsigned t=hot; hot=cold; cold=t;}
     if (index<32) {
         if (index>=24 || index>=c->cells) return NO_CELL;
@@ -133,10 +136,10 @@ static unsigned report(unsigned index)
     case 35: return extremes?s->min_index+1:0;
     case 36: return extremes?s->max_mv-s->min_mv:0;
     case 37: return ok?s->sum_mv/10:0;
-    case 39: case 40: return ok?s->temp_x10[index-39]:0;
-    case 46: case 48: return ok?hot:0;
-    case 47: return ok?s->temp_x10[NTC_MOS]:0;
-    case 49: return ok?cold:0;
+    case 39: case 40: return ok && !(s->temp_faults&(1u<<(index-39)))?s->temp_x10[index-39]:0;
+    case 46: case 48: return ok && bat_bad!=3?hot:0;
+    case 47: return ok && !(s->temp_faults&(1u<<NTC_MOS))?s->temp_x10[NTC_MOS]:0;
+    case 49: return ok && bat_bad!=3?cold:0;
     case 50: return ok && s->ma<0 ? -s->ma/100:0;
     case 51: return ok && s->ma>0 ? s->ma/100:0;
     case 52: return device.soc.state.percent;

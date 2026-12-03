@@ -246,6 +246,18 @@ int main(void)
     config_defaults(&config,16,false);
     assert(config_valid(&config));
     remote_permissions(&config);
+    /* NTC 故障不清除电压保护；仅持续温度故障触发独立安全关断。 */
+    Control sensor={0};
+    Sample temp=healthy_sample();
+    assert(control_sample(&sensor,&config,&temp,0,3,false).drive==15);
+    temp.temp_faults=1;
+    temp.min_mv=2400;
+    assert(control_sample(&sensor,&config,&temp,200,3,false).drive==15);
+    Outputs sensor_out=control_sample(&sensor,&config,&temp,1200,3,false);
+    assert(sensor.temp_fault && sensor_out.empty_trip && !sensor_out.drive);
+    temp.temp_faults=0;
+    temp.min_mv=3200;
+    assert(control_sample(&sensor,&config,&temp,1400,3,false).drive==15);
     warning_levels(&config);
     all_limits(&config);
     Control low={0};

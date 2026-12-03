@@ -50,7 +50,7 @@ typedef struct {
     uint16_t mv[24], min_mv, max_mv, temp_x10[NTC_COUNT];
     uint32_t sum_mv;
     int32_t raw_ma, calibrated_ma, ma;
-    uint8_t alarms, fet, min_index, max_index;
+    uint8_t alarms, fet, min_index, max_index, temp_faults;
 } Sample;
 
 bool limit_low(unsigned index);

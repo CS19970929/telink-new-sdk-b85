@@ -316,10 +316,12 @@ int main(void)
     assert(s.sum_mv==16u*3200u && s.mv[15]==3200);
     for (unsigned i=2;i<5;++i) {
         therm[i]=therm[0];
-        assert(afe_sample(&config,800,&s)==AFE_ERROR);
+        assert(afe_sample(&config,800,&s)==AFE_OK && s.temp_faults==(1u<<(i-2)) && s.sum_mv==51200);
         therm[i]=board_therm[i];
     }
-    const uint8_t read_failures[]={0x0f,0x1d,0x2d};
+    failed_block=0x0f;
+    assert(afe_sample(&config,1000,&s)==AFE_OK && s.temp_faults==7 && s.sum_mv==51200);
+    const uint8_t read_failures[]={0x1d,0x2d};
     for (unsigned i=0;i<sizeof(read_failures);++i) {
         failed_block=read_failures[i];
         assert(afe_sample(&config,1000,&s)==AFE_ERROR);

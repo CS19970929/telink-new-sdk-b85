@@ -8,6 +8,8 @@ typedef struct {
     uint32_t since[LIMIT_COUNT][3], load_since, voltage_since[2];
     uint8_t hw_faults, voltage_recovering;
     bool load_seen, balance_hot, balance_even;
+    bool temp_seen, temp_bad, temp_fault;
+    uint32_t temp_bad_since;
     uint32_t balance_phase_ms, balance_held; /* 两组上次实际选中的通道，用于压差回差。 */
 } Control;
 typedef struct {

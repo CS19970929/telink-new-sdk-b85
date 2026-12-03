@@ -90,7 +90,7 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 {
     ++dvc_reads;
     if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup) ||
-        (reg==0x0f && sample_error)) return false;
+        (reg==0x1d && sample_error)) return false;
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
     if (reg==0 && (n==7 || n==9)) {
         memset(data,0,n);

@@ -5,7 +5,7 @@
 /* 与 AFE BDPT 使用同一电压门限和分流器；250 uOhm 时为 320 mA。 */
 enum { REVERSE_MA = DVC_DIODE_THRESHOLD_UV * 1000u / SHUNT_UOHM,
        LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
-enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4 };
+enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4, TEMP_FAULT_MS=1000 };
 
 void control_sample_interrupted(Control *p)
 {
@@ -65,8 +65,22 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
                        uint8_t allowed, bool load_removed)
 {
     Outputs out = {0};
-    uint16_t cold = s->temp_x10[NTC_BAT1], hot = s->temp_x10[NTC_BAT2];
-    if (cold > hot) {uint16_t tmp = cold; cold = hot; hot = tmp;}
+    const unsigned bat_mask=(1u<<NTC_BAT1)|(1u<<NTC_BAT2);
+    const unsigned bat_bad=s->temp_faults & bat_mask;
+    const unsigned bat_limits=BIT_OF(CHARGE_HOT)|BIT_OF(CHARGE_COLD)|
+                              BIT_OF(DISCHARGE_HOT)|BIT_OF(DISCHARGE_COLD);
+    const bool mos_bad=(s->temp_faults & (1u<<NTC_MOS))!=0;
+    uint16_t cold=s->temp_x10[NTC_BAT1], hot=s->temp_x10[NTC_BAT2];
+    if (bat_bad==(1u<<NTC_BAT1)) cold=hot;
+    if (bat_bad==(1u<<NTC_BAT2)) hot=cold;
+    if (cold>hot) {uint16_t tmp=cold; cold=hot; hot=tmp;}
+    if (!s->temp_faults) {
+        p->temp_seen=true;
+        p->temp_bad=p->temp_fault=false;
+    } else {
+        if (!p->temp_bad) {p->temp_bad=true; p->temp_bad_since=ms;}
+        if (ms-p->temp_bad_since>=TEMP_FAULT_MS) p->temp_fault=true;
+    }
     int32_t value[SOC_LOW] = {
         s->max_mv,s->min_mv,(int32_t)s->sum_mv/10,(int32_t)s->sum_mv/10,
         -s->calibrated_ma/100,s->calibrated_ma/100,hot,cold,hot,cold,s->temp_x10[NTC_MOS],s->max_mv-s->min_mv
@@ -83,7 +97,14 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
     unsigned recoverable=~(BIT_OF(CHARGE_OC)|BIT_OF(DISCHARGE_OC));
     if (reverse_discharge) recoverable|=BIT_OF(CHARGE_OC);
     if ((released || reverse_charge)) recoverable|=BIT_OF(DISCHARGE_OC);
-    check_limits(p,c,value,BIT_OF(SOC_LOW)-1,recoverable,ms);
+    unsigned measured=BIT_OF(SOC_LOW)-1;
+    if (bat_bad) recoverable&=~bat_limits;
+    if (bat_bad==bat_mask) measured&=~bat_limits;
+    if (mos_bad) measured&=~BIT_OF(MOS_HOT);
+    /* 没有测量依据的项目不累计保护延时，也不清除已确认保护。 */
+    for (unsigned level=0;level<3;++level)
+        p->pending[level]&=measured|BIT_OF(SOC_LOW);
+    check_limits(p,c,value,measured,recoverable,ms);
     const uint8_t voltage_flags[]={COV,CUV};
     const bool recovered[]={s->max_mv<=c->hw_ov_release_mv,s->min_mv>=c->hw_uv_release_mv};
     const uint16_t recover_ms[]={c->hw_ov_release_ms,c->hw_uv_release_ms};
@@ -110,7 +131,7 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         BIT_OF(DISCHARGE_HOT)|BIT_OF(DISCHARGE_COLD);
     /* 既有极端电压硬安全边界：真实零伏电芯禁止直接恢复充电。
      * 这不是采样有效性条件，正常三级保护和休眠仍照常运行。 */
-    bool common = s->min_mv < 500 || s->max_mv > 4800 ||
+    bool common = !p->temp_seen || p->temp_fault || s->min_mv < 500 || s->max_mv > 4800 ||
         (p->latched & (BIT_OF(MOS_HOT)|BIT_OF(CELL_DELTA))) || (alarms & (IWT|SCD));
     bool chg = (allowed & CHARGE) && !(p->latched & charge_faults) && !(alarms & (OCC|COV));
     bool dsg = (allowed & DISCHARGE) && !(p->latched & discharge_faults) && !(alarms & (OCD|CUV));
@@ -132,9 +153,9 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         p->balance_phase_ms += periods*BALANCE_PHASE_MS;
         if (periods & 1u) p->balance_even = !p->balance_even;
     }
-    if (hot >= 1000 || s->temp_x10[NTC_MOS] >= 1000) p->balance_hot = true;
-    if (hot <= 900 && s->temp_x10[NTC_MOS] <= 900) p->balance_hot = false;
-    if (c->balance_on && s->ma<0 && chg && !common && !p->balance_hot) {
+    if ((bat_bad!=bat_mask && hot>=1000) || (!mos_bad && s->temp_x10[NTC_MOS]>=1000)) p->balance_hot=true;
+    if (!s->temp_faults && hot<=900 && s->temp_x10[NTC_MOS]<=900) p->balance_hot=false;
+    if (c->balance_on && s->ma<0 && chg && !common && !p->balance_hot && !s->temp_faults) {
         uint32_t candidates = 0;
         const uint32_t group = p->balance_even ? 0xaaaaaaul : 0x555555ul;
         for (unsigned i = 0; i < c->cells; ++i) {

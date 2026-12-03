@@ -640,11 +640,15 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     }
     if (ms-activity_ms >= 1200u) return AFE_ERROR;
     if (seen != ADC_DONE) return AFE_WAIT;
-    if (!dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm))) return AFE_ERROR;
-    uint16_t ref=be16(therm);
-    /* GP1 的两个字节仅随连续读包到达。 */
-    for (unsigned i=0;i<NTC_COUNT;++i)
-        if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i])) return AFE_ERROR;
+    /* 温度通道无效不撤销同一轮可靠的电压、电流和硬件告警。 */
+    if (!dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm)))
+        next.temp_faults=(1u<<NTC_COUNT)-1;
+    else {
+        uint16_t ref=be16(therm);
+        for (unsigned i=0;i<NTC_COUNT;++i)
+            if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i]))
+                next.temp_faults|=1u<<i;
+    }
     next.alarms = header[0];
     next.fet = header[6] & DVC_FET_MAIN_FEEDBACK;
     next.raw_ma=raw_current(header);

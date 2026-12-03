@@ -284,8 +284,14 @@ static bool revoke_outputs(uint8_t allowed,uint32_t ms)
 
 bool device_refresh_hw(void)
 {
-    /* hw_profile 在配置完成时已读回核验。只读请求不得改变 MOS 或 AFE 状态。 */
-    return device.configured && device.hw_applied && !update_active();
+    if (mode!=SAMPLING || !device.configured || !device.hw_applied || update_active()) return false;
+    if (afe_read_profile(&device.config,&device.hw_profile)) return true;
+    /* 普通读失败只返回读取错误；实际寄存器已确认偏离才进入安全恢复。 */
+    if (afe_error_reason==AFE_SETUP_ERR_PROFILE_MISMATCH) {
+        device.hw_error=4;
+        silence(service_ms);
+    }
+    return false;
 }
 
 bool device_busy(void)
@@ -306,7 +312,7 @@ uint16_t device_mos_status(void)
 {
     /* 总授权、通信门禁、总线静默、故障锁存、采样合格、电芯采样不完整。 */
     return (device.configured?0x0001u:0u) | (!device.valid?0x0002u:0u) |
-        ((mode>=QUIET)?0x0004u:0u) | (device.afe_fault?0x0008u:0u) |
+        ((mode>=QUIET)?0x0004u:0u) | ((device.afe_fault || device.control.temp_fault)?0x0008u:0u) |
         (device.valid?0x0010u:0u); /* 旧部分采样状态位保留为零。 */
 }
 
@@ -623,6 +629,9 @@ void device_measure(uint32_t tick,uint32_t ms)
         AfeResult result=afe_sample(&d->config,ms,&next);
         if (result==AFE_OK) {
             sampled=true;
+            /* 诊断保留最后一次温度；temp_faults 明确标记本轮不可信通道。 */
+            for (unsigned i=0;i<NTC_COUNT;++i)
+                if (next.temp_faults & (1u<<i)) next.temp_x10[i]=d->sample.temp_x10[i];
             d->sample=next;
             uint8_t remaining;
             if (next.alarms & IWT) {
@@ -702,7 +711,7 @@ void device_measure(uint32_t tick,uint32_t ms)
         if (ms-sleep_since[i]>=delays[i]) {powerdown(ms);break;}
     }
     sleep_tracking=sleep_conditions;
-    if (d->afe_fault) active|=1u<<13;
+    if (d->afe_fault || d->control.temp_fault) active|=1u<<13;
     if (d->storage_fault) active|=1u<<14;
     history_observe(active,ms);
 }
