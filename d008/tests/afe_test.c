@@ -8,6 +8,9 @@
 static uint8_t status, alarm, clear_mask, fet_status, cadc_ctrl, watchdog;
 static int32_t test_cc2;
 static uint32_t setup_ms;
+uint32_t dvc_time_tick(void) {return setup_ms;}
+uint32_t dvc_elapsed_ms(uint32_t tick) {return setup_ms-tick;}
+void dvc_wait_ms(unsigned ms) {setup_ms+=ms;}
 static unsigned camz_writes, status_reads;
 static bool camz_stuck;
 static uint8_t first_settings[40], sc_setting=0x40;

@@ -20,6 +20,13 @@ void dvc_bus_init(void)
     i2c_master_init(WRITE_ADDR, CLOCK_SYS_CLOCK_HZ / (4u * 100000u));
 }
 
+uint32_t dvc_time_tick(void) {return clock_time();}
+uint32_t dvc_elapsed_ms(uint32_t start_tick)
+{
+    return (clock_time() - start_tick) / (CLOCK_SYS_CLOCK_HZ / 1000u);
+}
+void dvc_wait_ms(unsigned ms) {sleep_us(ms * 1000u);}
+
 /* PD7 已启用 AFE 接口。沿用旧 D008 的 SDA 唤醒脉冲，只复位 MCU I²C 外设。 */
 static void wake_shutdown(void)
 {

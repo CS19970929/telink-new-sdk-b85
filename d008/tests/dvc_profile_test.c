@@ -8,6 +8,11 @@
 static uint8_t chip[0x91];
 static unsigned writes;
 static unsigned reads;
+static uint32_t test_ms;
+static bool startup_stalled;
+uint32_t dvc_time_tick(void) {return test_ms;}
+uint32_t dvc_elapsed_ms(uint32_t tick) {return test_ms-tick;}
+void dvc_wait_ms(unsigned ms) {test_ms+=ms;}
 static uint8_t trace[32];
 
 bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
@@ -37,6 +42,7 @@ bool dvc_set(uint8_t reg, uint8_t value, uint8_t mask)
 DvcStartupResult dvc_startup_off(DvcStartup *startup)
 {
     (void)startup;
+    if (startup_stalled) return DVC_STARTUP_WAIT;
     return dvc_set(DVC_REG_FET_CTRL, 0, DVC_MASK_ALL) ?
            DVC_STARTUP_OK : DVC_STARTUP_ERROR;
 }
@@ -73,14 +79,14 @@ int main(void)
     chip[DVC_REG_CADC_CTRL] = 0x2c;
     chip[DVC_REG_VADC_CTRL] = 0xcd;
     chip[DVC_REG_OCC2_T] = 0x80;
-    afe_begin(&config, true);
-    for (unsigned step=0; step<30; ++step)
-        assert(afe_setup_step(step)==AFE_WAIT);
-    assert(afe_setup_safe() && afe_setup_step(30)==AFE_OK);
-    assert(writes==30 && trace[0]==0x51 && trace[1]==0x63 && trace[2]==0x62);
-
     AfeProfile profile;
-    assert(afe_read_profile(&config, &profile));
+    assert(afe_init(&config, &profile));
+    const uint8_t expected_order[] = {
+        0x51,0x63,0x62,0x67,0x68,0x69,0x77,0x53,0x54,0x66,
+        0x74,0x75,0x55,0x6a,0x6b,0x6c,0x6d,0x6e,0x70,0x71,
+        0x72,0x73,0x59,0x5a,0x5b,0x5c,0x5e,0x5f,0x60,0x61
+    };
+    assert(writes==sizeof(expected_order) && !memcmp(trace,expected_order,sizeof(expected_order)));
 #if SHUNT_UOHM == 250u
     assert(profile.ocd1_threshold==150 && profile.occ1_threshold==60);
     assert(profile.ocd2_threshold==0x51 && profile.occ2_threshold==0xc4);
@@ -104,6 +110,10 @@ int main(void)
     assert(chip[DVC_REG_CELL_MASK_H]==0xff && chip[DVC_REG_PUMP_CTRL]==0x2a);
     assert(chip[DVC_REG_DIODE_CTRL]==2);
     assert(reads>0);
+    startup_stalled=true;
+    uint32_t before=test_ms;
+    assert(!afe_init(&config,&profile) && test_ms-before==500);
+    assert(afe_error_reason==AFE_SETUP_ERR_TIMEOUT && writes==30);
     printf("PASS DVC named profile and physical threshold conversion: %u uOhm\n",
            (unsigned)SHUNT_UOHM);
     return 0;

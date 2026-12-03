@@ -74,6 +74,9 @@ bool nor_erase(uint32_t at)
 }
 
 void dvc_bus_init(void) {}
+uint32_t dvc_time_tick(void) {return ms;}
+uint32_t dvc_elapsed_ms(uint32_t tick) {return ms-tick;}
+void dvc_wait_ms(unsigned delay) {ms+=delay;}
 DvcStartupResult dvc_startup_off(DvcStartup *startup)
 {
     (void)startup;

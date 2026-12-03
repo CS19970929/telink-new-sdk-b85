@@ -32,12 +32,16 @@ typedef enum {
     AFE_SETUP_ERR_ZERO_TIMEOUT,
     AFE_SETUP_ERR_ZERO_CURRENT,
     AFE_SETUP_ERR_ZERO_SPREAD,
-    AFE_SETUP_ERR_ZERO_CONFIG
+    AFE_SETUP_ERR_ZERO_CONFIG,
+    AFE_SETUP_ERR_TIMEOUT
 } AfeSetupError;
 
 /* 仅调试诊断，不参与 MOS 仲裁，也不修改通信协议。0xFF 表示无具体地址。 */
 extern volatile uint8_t afe_error_reg;
 extern volatile AfeSetupError afe_error_reason;
+extern volatile bool afe_zero_failed; /* 可选冷启动校零质量失败，独立于 AFE 配置结果。 */
+/* 同步冷启动：只在 BLE 广播开启前调用。 */
+bool afe_init(const Config *config, AfeProfile *actual);
 bool afe_read_profile(const Config *c,AfeProfile *out);
 void afe_begin(const Config *config,bool recalibrate);
 AfeResult afe_setup_step(uint32_t ms);

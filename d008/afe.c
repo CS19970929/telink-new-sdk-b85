@@ -9,51 +9,31 @@ enum {
     PACK_MIN_MV = 8000, PACK_MAX_MV = 120000
 };
 
-/* 顺序与旧配置表一致，每次主循环最多推进一个步骤。
- * 启动确认和正式短路配置完成前，不允许设备提交初始 CONFIG。 */
-typedef enum {
-    AFE_INIT_WAKE,
-    AFE_INIT_SCD_DELAY,
-    AFE_INIT_SCD_THRESHOLD,
-    AFE_INIT_BALANCE_H,
-    AFE_INIT_BALANCE_M,
-    AFE_INIT_BALANCE_L,
-    AFE_INIT_WATCHDOG,
-    AFE_INIT_DSG_MASK,
-    AFE_INIT_CHG_MASK,
-    AFE_INIT_DIODE,
-    AFE_INIT_GP123,
-    AFE_INIT_GP456,
-    AFE_INIT_CADC,
-    AFE_INIT_CELL_MASK_H,
-    AFE_INIT_CELL_MASK_M,
-    AFE_INIT_CELL_MASK_L,
-    AFE_INIT_PUMP,
-    AFE_INIT_VADC,
-    AFE_INIT_OV_H,
-    AFE_INIT_OV_L_DELAY,
-    AFE_INIT_UV_H,
-    AFE_INIT_UV_L_DELAY,
-    AFE_INIT_OCD1_T,
-    AFE_INIT_OCC1_T,
-    AFE_INIT_OCD1_D,
-    AFE_INIT_OCC1_D,
-    AFE_INIT_OCD2_T,
-    AFE_INIT_OCC2_T,
-    AFE_INIT_OCD2_D,
-    AFE_INIT_OCC2_D,
-    AFE_INIT_FINISH
-} AfeInitStep;
+/* 冷启动使用局部配置。运行中恢复才使用这一份临时进度。 */
+typedef struct {
+    AfeProfile protection;
+    uint32_t cell_mask;
+    uint8_t pump;
+} InitConfig;
 
-static const Config *setup;
-static AfeInitStep init_step;
-static AfeProfile setup_profile;
-static uint32_t setup_cell_mask;
-static uint8_t setup_pump;
-static DvcStartup startup;
+typedef enum {
+    RECOVER_WAKE, RECOVER_SCD_DELAY, RECOVER_SCD_THRESHOLD,
+    RECOVER_BALANCE, RECOVER_MOS, RECOVER_GP_CADC,
+    RECOVER_CELLS, RECOVER_VADC, RECOVER_VOLTAGE,
+    RECOVER_OC1, RECOVER_OC2, RECOVER_FINISH
+} RecoveryStep;
+
+static InitConfig recovery_config;
+static DvcStartup recovery_startup;
+static RecoveryStep recovery_step;
+static bool recovery_valid;
+#if D008_ENABLE_ZERO_CALIBRATION
+static const Config *recovery_calibration;
+#endif
 
 volatile uint8_t afe_error_reg = 0xFF;
 volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
+volatile bool afe_zero_failed;
 
 static uint8_t seen, progress, drive_cache;
 static bool outputs_known, activity_started;
@@ -275,30 +255,26 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 }
 #endif
 
-void afe_begin(const Config *config, bool recalibrate)
+static bool prepare_config(const Config *config, InitConfig *init)
 {
-    /* 参数只在本轮初始化开始时校验并编码一次。 */
-    setup = NULL;
-    if (config && config_valid(config)) {
-        setup = config;
-        setup_profile = protection_encode(config);
-        setup_cell_mask = 0xFFFFFFu & ~((1u << config->cells) - 1u);
-        setup_pump = DVC_PUMP_10V;
-        if (config->cells < 24)
-            setup_pump |= DVC_PUMP_MEASURE_MASKED;
-    }
+    if (!config || !config_valid(config))
+        return record_error(0xFF, AFE_SETUP_ERR_CONFIG);
 
-    init_step = AFE_INIT_WAKE;
-    startup = (DvcStartup){0};
+    init->protection = protection_encode(config);
+    init->cell_mask = 0xFFFFFFu & ~((1u << config->cells) - 1u);
+    init->pump = DVC_PUMP_10V;
+    if (config->cells < 24)
+        init->pump |= DVC_PUMP_MEASURE_MASKED;
+    return true;
+}
+
+static void reset_measurement(void)
+{
     seen = progress = 0;
     activity_started = false;
     outputs_known = false;
 #if D008_ENABLE_ZERO_CALIBRATION
     zero_stage = ZERO_IDLE;
-    if (recalibrate)
-        zero_checked = false;
-#else
-    (void)recalibrate;
 #endif
 }
 
@@ -339,10 +315,10 @@ static bool prepare_startup_scd(void)
     return true;
 }
 
-static AfeResult setup_wake(void)
+static AfeResult setup_wake(DvcStartup *startup)
 {
     uint8_t fet;
-    DvcStartupResult result = dvc_startup_off(&startup);
+    DvcStartupResult result = dvc_startup_off(startup);
     if (result == DVC_STARTUP_WAIT)
         return AFE_WAIT;
     if (result != DVC_STARTUP_OK)
@@ -353,178 +329,261 @@ static AfeResult setup_wake(void)
         return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
     if (!prepare_startup_scd())
         return AFE_ERROR;
-
-    init_step = AFE_INIT_SCD_DELAY;
-    return AFE_WAIT;
+    return AFE_OK;
 }
 
-static AfeResult setup_finish(uint32_t ms)
+/* 以下函数为冷启动与运行时恢复共用的实际寄存器配置。
+ * 写入顺序、目标值和掩码均保持旧版行为。 */
+static bool configure_scd_delay(const AfeProfile *p)
 {
-#if D008_ENABLE_ZERO_CALIBRATION
-    if (!zero_checked) {
-        AfeResult result = calibrate_zero(setup, ms);
-        if (result != AFE_OK)
-            return result;
-    }
-#else
-    (void)ms;
-#endif
+    return setup_write_reg(DVC_REG_SCD_D, p->scd_delay, DVC_MASK_ALL);
+}
+
+static bool configure_scd_threshold(const AfeProfile *p)
+{
+    return setup_write_reg(DVC_REG_SCD_T, p->scd_threshold, DVC_FAST_WRITABLE);
+}
+
+static bool configure_balance_off(void)
+{
+    return setup_write_reg(DVC_REG_BALANCE_H, 0, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_BALANCE_M, 0, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_BALANCE_L, 0, DVC_MASK_ALL);
+}
+
+static bool configure_mos(void)
+{
+    /* I2C 看门狗 4s、保持 V3P3、放电/充电屏蔽及 80uV 续流。 */
+    return setup_write_reg(DVC_REG_WATCHDOG, DVC_WDT_CONFIG, DVC_WDT_WRITABLE) &&
+           setup_write_reg(DVC_REG_DSG_MASK, DVC_DSG_MASK_CONFIG, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_CHG_MASK, DVC_CHG_MASK_CONFIG, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_DIODE_CTRL, DVC_DIODE_CONFIG, DVC_MASK_ALL);
+}
+
+static bool configure_gp_cadc(void)
+{
+    /* GP1 高阻，GP2/3/4 NTC，GP5/6 低边 CHG/DSG，开启 CADC。 */
+    return setup_write_reg(DVC_REG_GP123, DVC_GP123_CONFIG, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_GP456, DVC_GP456_CONFIG, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_CADC_CTRL, DVC_CADC_CONFIG, DVC_CADC_WRITABLE);
+}
+
+static bool configure_cells(uint32_t mask)
+{
+    /* 0x6C 低四位是辅助测量屏蔽，4S 以上始终为零。 */
+    return setup_write_reg(DVC_REG_CELL_MASK_H, mask >> 16, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_CELL_MASK_M, mask >> 8, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_CELL_MASK_L, mask, DVC_MASK_ALL);
+}
+
+static bool configure_vadc(uint8_t pump)
+{
+    /* 10V 电荷泵、关闭主动断线检测、每个 CC2 周期同步 VADC。 */
+    return setup_write_reg(DVC_REG_PUMP_CTRL, pump, DVC_PUMP_WRITABLE) &&
+           setup_write_reg(DVC_REG_VADC_CTRL, DVC_VADC_CONFIG, DVC_VADC_WRITABLE);
+}
+
+static bool configure_voltage(const AfeProfile *p)
+{
+    return setup_write_reg(DVC_REG_OV_H, p->ov_high, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_OV_L_DELAY, p->ov_low_delay, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_UV_H, p->uv_high, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_UV_L_DELAY, p->uv_low_delay, DVC_MASK_ALL);
+}
+
+static bool configure_oc1(const AfeProfile *p)
+{
+    return setup_write_reg(DVC_REG_OCD1_T, p->ocd1_threshold, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_OCC1_T, p->occ1_threshold, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_OCD1_D, p->ocd1_delay, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_OCC1_D, p->occ1_delay, DVC_MASK_ALL);
+}
+
+static bool configure_oc2(const AfeProfile *p)
+{
+    return setup_write_reg(DVC_REG_OCD2_T, p->ocd2_threshold, DVC_FAST_WRITABLE) &&
+           setup_write_reg(DVC_REG_OCC2_T, p->occ2_threshold, DVC_FAST_WRITABLE) &&
+           setup_write_reg(DVC_REG_OCD2_D, p->ocd2_delay, DVC_MASK_ALL) &&
+           setup_write_reg(DVC_REG_OCC2_D, p->occ2_delay, DVC_MASK_ALL);
+}
+
+static bool finish_registers(void)
+{
     uint8_t fet, trim, status;
-
     if (!dvc_read(DVC_REG_FET_STATUS, &fet, 1))
-        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
+        return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
     if (fet & DVC_FET_ALL_FEEDBACK)
-        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+        return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
     if (!dvc_read(DVC_REG_FRT, &trim, 1))
-        return setup_error(DVC_REG_FRT, AFE_SETUP_ERR_READ);
+        return record_error(DVC_REG_FRT, AFE_SETUP_ERR_READ);
     if (!dvc_read(DVC_REG_STATUS, &status, 1))
-        return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
+        return record_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
 
-    /* 内置 NTC 上拉电阻修调；读取 STATUS 清除旧 ADC 完成标志。 */
+    /* 内置 NTC 上拉修调；STATUS 读清，首次正常采样仍须等待新转换。 */
     rpu = 6800u + trim * 25u;
-#if D008_ENABLE_ZERO_CALIBRATION
-    zero_checked = true;
-#endif
     drive_cache = 0;
     balance_cache = 0;
     outputs_known = true;
     afe_error_reg = 0xFF;
     afe_error_reason = AFE_SETUP_ERR_NONE;
-    return AFE_OK;
+    return true;
 }
 
-/* 分步配置，主循环继续服务 BLE。每一项均与手册地址对应。 */
+enum { INIT_CONFIG_BUDGET_MS = 500, INIT_ZERO_BUDGET_MS = 3500 };
+
+static bool init_time_ok(uint32_t started, unsigned budget_ms)
+{
+    if (dvc_elapsed_ms(started) >= budget_ms)
+        return record_error(0xFF, AFE_SETUP_ERR_TIMEOUT);
+    return true;
+}
+
+/* 只在冷启动、BLE 尚未广播时调用。没有主循环初始化状态。
+ * 单笔 I2C 自带超时；组间检查总预算，失败立即返回而非无限重试。 */
+bool afe_init(const Config *config, AfeProfile *actual)
+{
+    InitConfig init;
+    DvcStartup startup = {0};
+    uint32_t started = dvc_time_tick();
+    AfeResult result;
+
+    reset_measurement();
+    afe_zero_failed = false;
+    if (!prepare_config(config, &init))
+        return false;
+
+    do {
+        if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS))
+            return false;
+        result = setup_wake(&startup);
+        if (result == AFE_ERROR)
+            return false;
+        if (result == AFE_WAIT)
+            dvc_wait_ms(5);
+    } while (result != AFE_OK);
+
+    /* 正常启动一次执行完毕。正式短路延时必须先于短路阈值。 */
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) ||
+        !configure_scd_delay(&init.protection) ||
+        !configure_scd_threshold(&init.protection))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_balance_off())
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_mos())
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_gp_cadc())
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_cells(init.cell_mask))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_vadc(init.pump))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_voltage(&init.protection))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc1(&init.protection))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc2(&init.protection))
+        return false;
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS))
+        return false;
+
+#if D008_ENABLE_ZERO_CALIBRATION
+    /* 手动校零仅在冷启动尝试。校零质量不合格可以跳过，但硬件/通信
+     * 不可信或 CAMZ 仍在执行时不能假装初始化成功。 */
+    uint32_t zero_start = dvc_time_tick();
+    do {
+        if (!init_time_ok(zero_start, INIT_ZERO_BUDGET_MS)) {
+            result = AFE_ERROR;
+            break;
+        }
+        result = calibrate_zero(config, dvc_elapsed_ms(zero_start));
+        if (result == AFE_WAIT)
+            dvc_wait_ms(ZERO_POLL_MS);
+    } while (result == AFE_WAIT);
+    zero_checked = true;
+    if (result != AFE_OK) {
+        uint8_t cadc;
+        afe_zero_failed = true;
+        if (afe_error_reason != AFE_SETUP_ERR_ZERO_CURRENT &&
+            afe_error_reason != AFE_SETUP_ERR_ZERO_SPREAD &&
+            afe_error_reason != AFE_SETUP_ERR_ZERO_TIMEOUT &&
+            afe_error_reason != AFE_SETUP_ERR_TIMEOUT)
+            return false;
+        if (!dvc_read(DVC_REG_CADC_CTRL, &cadc, 1))
+            return record_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
+        if ((cadc & DVC_CADC_WRITABLE) != DVC_CADC_CONFIG)
+            return record_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_ZERO_CONFIG);
+    }
+#endif
+
+    return finish_registers() && afe_read_profile(config, actual);
+}
+
+/* 运行中才需要非阻塞恢复。每次处理一个短功能组，由主循环保障 BLE。 */
+void afe_begin(const Config *config, bool recalibrate)
+{
+    reset_measurement();
+    recovery_valid = prepare_config(config, &recovery_config);
+    recovery_startup = (DvcStartup){0};
+    recovery_step = RECOVER_WAKE;
+#if D008_ENABLE_ZERO_CALIBRATION
+    recovery_calibration = config;
+    if (recalibrate)
+        zero_checked = false;
+#else
+    (void)recalibrate;
+#endif
+}
+
 AfeResult afe_setup_step(uint32_t ms)
 {
     bool ok;
-    if (!setup)
-        return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
+    const AfeProfile *p = &recovery_config.protection;
+    if (!recovery_valid)
+        return AFE_ERROR;
 
-    switch (init_step) {
-    case AFE_INIT_WAKE:
-        return setup_wake();
-
-    /* 1. 必须先核验正式短路延时，再配置使能及阈值。 */
-    case AFE_INIT_SCD_DELAY:
-        ok = setup_write_reg(DVC_REG_SCD_D, setup_profile.scd_delay, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_SCD_THRESHOLD:
-        ok = setup_write_reg(DVC_REG_SCD_T, setup_profile.scd_threshold, DVC_FAST_WRITABLE);
-        break;
-
-    /* 2. 关闭 24 路均衡。 */
-    case AFE_INIT_BALANCE_H:
-        ok = setup_write_reg(DVC_REG_BALANCE_H, 0, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_BALANCE_M:
-        ok = setup_write_reg(DVC_REG_BALANCE_M, 0, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_BALANCE_L:
-        ok = setup_write_reg(DVC_REG_BALANCE_L, 0, DVC_MASK_ALL);
-        break;
-
-    /* 3. 看门狗及 MOS 屏蔽、体二极管续流（BDPT=80 uV）。 */
-    case AFE_INIT_WATCHDOG:
-        ok = setup_write_reg(DVC_REG_WATCHDOG, DVC_WDT_CONFIG, DVC_WDT_WRITABLE);
-        break;
-    case AFE_INIT_DSG_MASK:
-        ok = setup_write_reg(DVC_REG_DSG_MASK, DVC_DSG_MASK_CONFIG, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_CHG_MASK:
-        ok = setup_write_reg(DVC_REG_CHG_MASK, DVC_CHG_MASK_CONFIG, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_DIODE:
-        ok = setup_write_reg(DVC_REG_DIODE_CTRL, DVC_DIODE_CONFIG, DVC_MASK_ALL);
-        break;
-
-    /* 4. GP1 高阻，GP2/3/4 NTC，GP5/6 低边 CHG/DSG；开启 CADC。 */
-    case AFE_INIT_GP123:
-        ok = setup_write_reg(DVC_REG_GP123, DVC_GP123_CONFIG, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_GP456:
-        ok = setup_write_reg(DVC_REG_GP456, DVC_GP456_CONFIG, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_CADC:
-        ok = setup_write_reg(DVC_REG_CADC_CTRL, DVC_CADC_CONFIG, DVC_CADC_WRITABLE);
-        break;
-
-    /* 5. 串数屏蔽：0x6C 低四位为辅助测量屏蔽，4S 以上保持为零。 */
-    case AFE_INIT_CELL_MASK_H:
-        ok = setup_write_reg(DVC_REG_CELL_MASK_H, setup_cell_mask >> 16, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_CELL_MASK_M:
-        ok = setup_write_reg(DVC_REG_CELL_MASK_M, setup_cell_mask >> 8, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_CELL_MASK_L:
-        ok = setup_write_reg(DVC_REG_CELL_MASK_L, setup_cell_mask, DVC_MASK_ALL);
-        break;
-
-    /* 6. 电荷泵 10 V；关闭主动断线检测；VADC 每个 CC2 周期同步转换。 */
-    case AFE_INIT_PUMP:
-        ok = setup_write_reg(DVC_REG_PUMP_CTRL, setup_pump, DVC_PUMP_WRITABLE);
-        break;
-    case AFE_INIT_VADC:
-        ok = setup_write_reg(DVC_REG_VADC_CTRL, DVC_VADC_CONFIG, DVC_VADC_WRITABLE);
-        break;
-
-    /* 7. 单体过压、欠压硬件保护。 */
-    case AFE_INIT_OV_H:
-        ok = setup_write_reg(DVC_REG_OV_H, setup_profile.ov_high, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OV_L_DELAY:
-        ok = setup_write_reg(DVC_REG_OV_L_DELAY, setup_profile.ov_low_delay, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_UV_H:
-        ok = setup_write_reg(DVC_REG_UV_H, setup_profile.uv_high, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_UV_L_DELAY:
-        ok = setup_write_reg(DVC_REG_UV_L_DELAY, setup_profile.uv_low_delay, DVC_MASK_ALL);
-        break;
-
-    /* 8. 两级充、放电硬件过流保护。 */
-    case AFE_INIT_OCD1_T:
-        ok = setup_write_reg(DVC_REG_OCD1_T, setup_profile.ocd1_threshold, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OCC1_T:
-        ok = setup_write_reg(DVC_REG_OCC1_T, setup_profile.occ1_threshold, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OCD1_D:
-        ok = setup_write_reg(DVC_REG_OCD1_D, setup_profile.ocd1_delay, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OCC1_D:
-        ok = setup_write_reg(DVC_REG_OCC1_D, setup_profile.occ1_delay, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OCD2_T:
-        ok = setup_write_reg(DVC_REG_OCD2_T, setup_profile.ocd2_threshold, DVC_FAST_WRITABLE);
-        break;
-    case AFE_INIT_OCC2_T:
-        ok = setup_write_reg(DVC_REG_OCC2_T, setup_profile.occ2_threshold, DVC_FAST_WRITABLE);
-        break;
-    case AFE_INIT_OCD2_D:
-        ok = setup_write_reg(DVC_REG_OCD2_D, setup_profile.ocd2_delay, DVC_MASK_ALL);
-        break;
-    case AFE_INIT_OCC2_D:
-        ok = setup_write_reg(DVC_REG_OCC2_D, setup_profile.occ2_delay, DVC_MASK_ALL);
-        break;
-
-    case AFE_INIT_FINISH:
-        return setup_finish(ms);
-
+    switch (recovery_step) {
+    case RECOVER_WAKE: {
+        AfeResult result = setup_wake(&recovery_startup);
+        if (result != AFE_OK)
+            return result;
+        recovery_step = RECOVER_SCD_DELAY;
+        return AFE_WAIT;
+    }
+    case RECOVER_SCD_DELAY:     ok = configure_scd_delay(p); break;
+    case RECOVER_SCD_THRESHOLD: ok = configure_scd_threshold(p); break;
+    case RECOVER_BALANCE:      ok = configure_balance_off(); break;
+    case RECOVER_MOS:          ok = configure_mos(); break;
+    case RECOVER_GP_CADC:      ok = configure_gp_cadc(); break;
+    case RECOVER_CELLS:        ok = configure_cells(recovery_config.cell_mask); break;
+    case RECOVER_VADC:         ok = configure_vadc(recovery_config.pump); break;
+    case RECOVER_VOLTAGE:      ok = configure_voltage(p); break;
+    case RECOVER_OC1:          ok = configure_oc1(p); break;
+    case RECOVER_OC2:          ok = configure_oc2(p); break;
+    case RECOVER_FINISH:
+#if D008_ENABLE_ZERO_CALIBRATION
+        if (!zero_checked) {
+            AfeResult result = calibrate_zero(recovery_calibration, ms);
+            if (result != AFE_OK)
+                return result;
+            zero_checked = true;
+        }
+#else
+        (void)ms;
+#endif
+        return finish_registers() ? AFE_OK : AFE_ERROR;
     default:
         return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
     }
 
     if (!ok)
         return AFE_ERROR;
-
-    ++init_step;
+    ++recovery_step;
     return AFE_WAIT;
 }
 
 bool afe_setup_safe(void)
 {
-    /* 输出已核验关闭，正式短路延时和阈值已写入并读回。 */
-    return setup && init_step >= AFE_INIT_BALANCE_H;
+    return recovery_valid && recovery_step >= RECOVER_BALANCE;
 }
 
 AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
