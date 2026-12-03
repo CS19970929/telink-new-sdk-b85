@@ -15,13 +15,12 @@ typedef struct {
 } SocSnapshot;
 
 typedef struct {
-    Meter meter;
     SocState state;
     uint64_t discharged_uas;
-    uint32_t soc_id, cycle_id, discharge_remainder;
-    bool initialized, trip_known;
-    uint8_t endpoint, pending_endpoint, direction, previous_trips;
-    uint32_t direction_ms, edge_ms, display_ms;
+    uint32_t soc_id, cycle_id;
+    bool initialized, uv_active, was_charging;
+    uint8_t endpoint, pending_endpoint;
+    uint32_t edge_ms, display_ms;
 } Soc;
 
 SocSnapshot soc_snapshot(const Soc *soc,const Config *c);
@@ -35,4 +34,4 @@ unsigned soc_percent(const Soc *soc,const Config *c);
 void soc_reset_endpoint(Soc *soc);
 void soc_manual(Soc *soc, const Config *c, unsigned percent, uint32_t ms);
 void soc_sample(Soc *soc, const Config *c, const Sample *s, const Outputs *output,
-                bool valid, bool voltage_valid, uint32_t tick, uint32_t ms);
+                bool valid, uint32_t ms);

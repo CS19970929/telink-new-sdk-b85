@@ -4,7 +4,7 @@
 
 static void sample_at(Soc *p,const Config *c,const Sample *s,const Outputs *o,bool valid,uint32_t ms)
 {
-    soc_sample(p,c,s,o,valid,valid,ms*TICKS_PER_MS,ms);
+    soc_sample(p,c,s,o,valid,ms);
 }
 
 static void voltage_endpoints(const Config *c)
@@ -65,11 +65,12 @@ static void voltage_edges(const Config *c)
     trip.empty_trip=true;
     s.ma=0;
     sample_at(&p,c,&s,&trip,true,200);
-    assert(!p.state.remaining_uas);
+    assert(!p.state.remaining_uas && p.state.percent==0);
     s.ma=-200;
     for (unsigned ms=400;ms<=2400;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
-    assert(p.state.percent==40 && !p.endpoint && p.state.remaining_uas>0);
+    assert(p.state.percent==0 && !p.endpoint && p.state.remaining_uas>0);
 
+    trip.empty_trip=false;
     soc_manual(&p,c,50,0);
     s.ma=-1000; s.max_mv=c->full_mv;
     sample_at(&p,c,&s,&trip,true,0);
@@ -96,7 +97,7 @@ int main(void)
     Sample startup={.min_mv=3300,.max_mv=3300,.sum_mv=16*3300};
     assert(soc_estimate(&c,&startup)==35);
     startup.ma=200;
-    assert(soc_estimate(&c,&startup)==50);
+    assert(soc_estimate(&c,&startup)==35);
     Config nmc;
     config_defaults(&nmc,20,true);
     startup=(Sample){.min_mv=3750,.max_mv=3750,.sum_mv=20*3750};
@@ -126,16 +127,16 @@ int main(void)
     assert(soc_cycles(&p,&c)==0 && p.state.percent==60);
     const Sample s={.min_mv=3200,.max_mv=3200,.sum_mv=51200,.ma=1000};
     const Outputs o={0};
-    soc_sample(&p,&c,&s,&o,true,true,0,0);
+    soc_sample(&p,&c,&s,&o,true,0);
     Sample charging=s; charging.ma=-1000;
-    soc_sample(&p,&c,&charging,&o,true,true,TICKS_PER_MS*200,200);
-    assert(p.discharged_uas==50000);
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*400,400);
-    assert(p.discharged_uas==100000);
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*2400,2400);
-    assert(p.discharged_uas==100000);
+    soc_sample(&p,&c,&charging,&o,true,200);
+    assert(p.discharged_uas==200000);
+    soc_sample(&p,&c,&s,&o,true,400);
+    assert(p.discharged_uas==400000);
+    soc_sample(&p,&c,&s,&o,true,2400);
+    assert(p.discharged_uas==600000);
     p.discharged_uas=UINT64_MAX-1;
-    soc_sample(&p,&c,&s,&o,true,true,TICKS_PER_MS*2600,2600);
+    soc_sample(&p,&c,&s,&o,true,2600);
     assert(p.discharged_uas==UINT64_MAX && soc_cycles(&p,&c)==65534);
     c.capacity_dah=10000;
     soc_manual(&p,&c,100,2600);

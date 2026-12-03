@@ -612,6 +612,7 @@ static void powerdown(uint32_t ms)
 
 void device_measure(uint32_t tick,uint32_t ms)
 {
+    (void)tick; /* SOC 固定 200 ms 积分，不使用实际调度间隔。 */
     Device *d=&device;
     if (mode>=SHUTDOWN_SAVE) return;
     /* PA0 是此装配的预留 ACC，不作为关机请求。 */
@@ -672,7 +673,7 @@ void device_measure(uint32_t tick,uint32_t ms)
     if (!sampled) control_sample_interrupted(&d->control);
     if (!d->configured) return;
     bool voltage_valid=sampled;
-    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,voltage_valid,tick,ms);
+    soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,ms);
     bool rest=sampled && d->sample.ma==0 &&
         d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&
         d->sample.max_mv-d->sample.min_mv<=100 && !d->sample.alarms &&

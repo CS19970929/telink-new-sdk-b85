@@ -525,7 +525,7 @@ static void defaults_test(bool refresh)
     wired_cells=23;
     run_for(2000);
     assert(device.valid && drive==15 && device.sample.sum_mv==23u*3200u);
-    assert(device.soc.state.percent==63 && device.soc.discharged_uas==saved.discharged_uas);
+    assert(device.soc.state.percent==0 && device.soc.discharged_uas==saved.discharged_uas); /* 已确认过放直接归零。 */
     assert(soc_cycles(&device.soc,&device.config)==8); /* 容量变化后按原合同重新折算等效循环。 */
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
