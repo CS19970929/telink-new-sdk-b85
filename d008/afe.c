@@ -17,19 +17,20 @@ typedef struct {
 } InitConfig;
 
 typedef enum {
-    RECOVER_WAKE, RECOVER_SCD_DELAY, RECOVER_SCD_THRESHOLD,
-    RECOVER_BALANCE, RECOVER_MOS, RECOVER_GP_CADC,
-    RECOVER_CELLS, RECOVER_VADC, RECOVER_VOLTAGE,
-    RECOVER_OC1, RECOVER_OC2, RECOVER_FINISH
-} RecoveryStep;
+    RUNTIME_START, RUNTIME_SCD_DELAY, RUNTIME_SCD_THRESHOLD,
+    RUNTIME_BALANCE, RUNTIME_MOS, RUNTIME_GP_CADC,
+    RUNTIME_CELLS, RUNTIME_VADC, RUNTIME_VOLTAGE,
+    RUNTIME_OC1, RUNTIME_OC2, RUNTIME_FINISH
+} RuntimeStep;
 
-static InitConfig recovery_config;
-static DvcStartup recovery_startup;
-static RecoveryStep recovery_step;
-static bool recovery_valid;
-#if D008_ENABLE_ZERO_CALIBRATION
-static const Config *recovery_calibration;
-#endif
+/* 两种运行期事件共用一个进度；冷启动不占用此状态。 */
+static struct {
+    InitConfig target;
+    AfeProfile previous;
+    DvcStartup startup;
+    RuntimeStep step;
+    bool valid, protection_only;
+} runtime;
 
 volatile uint8_t afe_error_reg = 0xFF;
 volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
@@ -40,7 +41,6 @@ static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
 #if D008_ENABLE_ZERO_CALIBRATION
-static bool zero_checked;
 static enum { ZERO_IDLE, ZERO_BEFORE, ZERO_CAMZ, ZERO_FIRST, ZERO_SECOND } zero_stage;
 static uint32_t zero_started_ms, zero_poll_ms;
 static int32_t zero_first_ma;
@@ -334,14 +334,22 @@ static AfeResult setup_wake(DvcStartup *startup)
 
 /* 以下函数为冷启动与运行时恢复共用的实际寄存器配置。
  * 写入顺序、目标值和掩码均保持旧版行为。 */
-static bool configure_scd_delay(const AfeProfile *p)
+/* 冷启动和故障恢复强制写入；在线改参仅写实际改变的受控位。 */
+static bool write_protection(uint8_t reg, uint8_t value, uint8_t old, uint8_t mask, bool force)
 {
-    return setup_write_reg(DVC_REG_SCD_D, p->scd_delay, DVC_MASK_ALL);
+    return (!force && !((value ^ old) & mask)) || setup_write_reg(reg, value, mask);
 }
 
-static bool configure_scd_threshold(const AfeProfile *p)
+static bool configure_scd_delay(const AfeProfile *p, const AfeProfile *old)
 {
-    return setup_write_reg(DVC_REG_SCD_T, p->scd_threshold, DVC_FAST_WRITABLE);
+    return write_protection(DVC_REG_SCD_D, p->scd_delay,
+                            old ? old->scd_delay : 0, DVC_MASK_ALL, old == NULL);
+}
+
+static bool configure_scd_threshold(const AfeProfile *p, const AfeProfile *old)
+{
+    return write_protection(DVC_REG_SCD_T, p->scd_threshold,
+                            old ? old->scd_threshold : 0, DVC_FAST_WRITABLE, old == NULL);
 }
 
 static bool configure_balance_off(void)
@@ -383,28 +391,34 @@ static bool configure_vadc(uint8_t pump)
            setup_write_reg(DVC_REG_VADC_CTRL, DVC_VADC_CONFIG, DVC_VADC_WRITABLE);
 }
 
-static bool configure_voltage(const AfeProfile *p)
+static bool configure_voltage(const AfeProfile *p, const AfeProfile *old)
 {
-    return setup_write_reg(DVC_REG_OV_H, p->ov_high, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_OV_L_DELAY, p->ov_low_delay, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_UV_H, p->uv_high, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_UV_L_DELAY, p->uv_low_delay, DVC_MASK_ALL);
+    bool force = old == NULL;
+    const AfeProfile *previous = force ? p : old;
+    return write_protection(DVC_REG_OV_H, p->ov_high, previous->ov_high, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_OV_L_DELAY, p->ov_low_delay, previous->ov_low_delay, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_UV_H, p->uv_high, previous->uv_high, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_UV_L_DELAY, p->uv_low_delay, previous->uv_low_delay, DVC_MASK_ALL, force);
 }
 
-static bool configure_oc1(const AfeProfile *p)
+static bool configure_oc1(const AfeProfile *p, const AfeProfile *old)
 {
-    return setup_write_reg(DVC_REG_OCD1_T, p->ocd1_threshold, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_OCC1_T, p->occ1_threshold, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_OCD1_D, p->ocd1_delay, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_OCC1_D, p->occ1_delay, DVC_MASK_ALL);
+    bool force = old == NULL;
+    const AfeProfile *previous = force ? p : old;
+    return write_protection(DVC_REG_OCD1_T, p->ocd1_threshold, previous->ocd1_threshold, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_OCC1_T, p->occ1_threshold, previous->occ1_threshold, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_OCD1_D, p->ocd1_delay, previous->ocd1_delay, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_OCC1_D, p->occ1_delay, previous->occ1_delay, DVC_MASK_ALL, force);
 }
 
-static bool configure_oc2(const AfeProfile *p)
+static bool configure_oc2(const AfeProfile *p, const AfeProfile *old)
 {
-    return setup_write_reg(DVC_REG_OCD2_T, p->ocd2_threshold, DVC_FAST_WRITABLE) &&
-           setup_write_reg(DVC_REG_OCC2_T, p->occ2_threshold, DVC_FAST_WRITABLE) &&
-           setup_write_reg(DVC_REG_OCD2_D, p->ocd2_delay, DVC_MASK_ALL) &&
-           setup_write_reg(DVC_REG_OCC2_D, p->occ2_delay, DVC_MASK_ALL);
+    bool force = old == NULL;
+    const AfeProfile *previous = force ? p : old;
+    return write_protection(DVC_REG_OCD2_T, p->ocd2_threshold, previous->ocd2_threshold, DVC_FAST_WRITABLE, force) &&
+           write_protection(DVC_REG_OCC2_T, p->occ2_threshold, previous->occ2_threshold, DVC_FAST_WRITABLE, force) &&
+           write_protection(DVC_REG_OCD2_D, p->ocd2_delay, previous->ocd2_delay, DVC_MASK_ALL, force) &&
+           write_protection(DVC_REG_OCC2_D, p->occ2_delay, previous->occ2_delay, DVC_MASK_ALL, force);
 }
 
 static bool finish_registers(void)
@@ -449,10 +463,6 @@ bool afe_init(const Config *config, AfeProfile *actual)
 
     reset_measurement();
     afe_zero_failed = false;
-#if D008_ENABLE_ZERO_CALIBRATION
-    /* 即使冷启动提前失败，运行期恢复也不自动重做开机校零。 */
-    zero_checked = true;
-#endif
     if (!prepare_config(config, &init))
         return false;
 
@@ -468,8 +478,8 @@ bool afe_init(const Config *config, AfeProfile *actual)
 
     /* 正常启动一次执行完毕。正式短路延时必须先于短路阈值。 */
     if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) ||
-        !configure_scd_delay(&init.protection) ||
-        !configure_scd_threshold(&init.protection))
+        !configure_scd_delay(&init.protection, NULL) ||
+        !configure_scd_threshold(&init.protection, NULL))
         return false;
     if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_balance_off())
         return false;
@@ -481,11 +491,11 @@ bool afe_init(const Config *config, AfeProfile *actual)
         return false;
     if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_vadc(init.pump))
         return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_voltage(&init.protection))
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_voltage(&init.protection, NULL))
         return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc1(&init.protection))
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc1(&init.protection, NULL))
         return false;
-    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc2(&init.protection))
+    if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS) || !configure_oc2(&init.protection, NULL))
         return false;
     if (!init_time_ok(started, INIT_CONFIG_BUDGET_MS))
         return false;
@@ -503,7 +513,6 @@ bool afe_init(const Config *config, AfeProfile *actual)
         if (result == AFE_WAIT)
             dvc_wait_ms(ZERO_POLL_MS);
     } while (result == AFE_WAIT);
-    zero_checked = true;
     if (result != AFE_OK) {
         uint8_t cadc;
         afe_zero_failed = true;
@@ -528,58 +537,84 @@ bool afe_init(const Config *config, AfeProfile *actual)
 #endif
 }
 
-/* 运行中才需要非阻塞恢复。每次处理一个短功能组，由主循环保障 BLE。 */
-void afe_recovery_begin(const Config *config, bool recalibrate)
+/* 运行期故障恢复与在线改参是两个不同的业务入口，共用一次配置进度。 */
+void afe_recovery_begin(const Config *config)
 {
     reset_measurement();
-    recovery_valid = prepare_config(config, &recovery_config);
-    recovery_startup = (DvcStartup){0};
-    recovery_step = RECOVER_WAKE;
-#if D008_ENABLE_ZERO_CALIBRATION
-    recovery_calibration = config;
-    if (recalibrate)
-        zero_checked = false;
-#else
-    (void)recalibrate;
-#endif
+    runtime.protection_only = false;
+    runtime.valid = prepare_config(config, &runtime.target);
+    runtime.startup = (DvcStartup){0};
+    runtime.step = RUNTIME_START;
 }
 
-AfeResult afe_recovery_step(uint32_t ms)
+bool afe_protection_begin(const Config *config, const AfeProfile *actual)
+{
+    if (!actual || !prepare_config(config, &runtime.target))
+        return record_error(0xFF, AFE_SETUP_ERR_CONFIG);
+
+    reset_measurement();
+    runtime.previous = *actual;
+    runtime.protection_only = true;
+    runtime.valid = true;
+    runtime.step = RUNTIME_START;
+    return true;
+}
+
+static bool check_protection_update(void)
+{
+    uint8_t watchdog, fet;
+    if (!dvc_read(DVC_REG_WATCHDOG, &watchdog, 1))
+        return record_error(DVC_REG_WATCHDOG, AFE_SETUP_ERR_READ);
+    if ((watchdog & DVC_WDT_WRITABLE) != DVC_WDT_CONFIG)
+        return record_error(DVC_REG_WATCHDOG, AFE_SETUP_ERR_PROFILE_MISMATCH);
+    if (!dvc_read(DVC_REG_FET_STATUS, &fet, 1))
+        return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
+    if (fet & DVC_FET_ALL_FEEDBACK)
+        return record_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+    return true;
+}
+
+/* 仅在有运行期配置事件时调用。每次推进一个短功能组。
+ * 在线改参不执行唤醒/默认 SCD 清除、固定配置或开机 CAMZ。 */
+AfeResult afe_runtime_step(void)
 {
     bool ok;
-    const AfeProfile *p = &recovery_config.protection;
-    if (!recovery_valid)
+    const AfeProfile *p = &runtime.target.protection;
+    const AfeProfile *old = runtime.protection_only ? &runtime.previous : NULL;
+    if (!runtime.valid)
         return AFE_ERROR;
 
-    switch (recovery_step) {
-    case RECOVER_WAKE: {
-        AfeResult result = setup_wake(&recovery_startup);
-        if (result != AFE_OK)
-            return result;
-        recovery_step = RECOVER_SCD_DELAY;
-        return AFE_WAIT;
-    }
-    case RECOVER_SCD_DELAY:     ok = configure_scd_delay(p); break;
-    case RECOVER_SCD_THRESHOLD: ok = configure_scd_threshold(p); break;
-    case RECOVER_BALANCE:      ok = configure_balance_off(); break;
-    case RECOVER_MOS:          ok = configure_mos(); break;
-    case RECOVER_GP_CADC:      ok = configure_gp_cadc(); break;
-    case RECOVER_CELLS:        ok = configure_cells(recovery_config.cell_mask); break;
-    case RECOVER_VADC:         ok = configure_vadc(recovery_config.pump); break;
-    case RECOVER_VOLTAGE:      ok = configure_voltage(p); break;
-    case RECOVER_OC1:          ok = configure_oc1(p); break;
-    case RECOVER_OC2:          ok = configure_oc2(p); break;
-    case RECOVER_FINISH:
-#if D008_ENABLE_ZERO_CALIBRATION
-        if (!zero_checked) {
-            AfeResult result = calibrate_zero(recovery_calibration, ms);
+    switch (runtime.step) {
+    case RUNTIME_START:
+        if (runtime.protection_only) {
+            ok = check_protection_update();
+        } else {
+            AfeResult result = setup_wake(&runtime.startup);
             if (result != AFE_OK)
                 return result;
-            zero_checked = true;
+            ok = true;
         }
-#else
-        (void)ms;
-#endif
+        break;
+    case RUNTIME_SCD_DELAY:
+        ok = configure_scd_delay(p, old);
+        break;
+    case RUNTIME_SCD_THRESHOLD:
+        if (!configure_scd_threshold(p, old))
+            return AFE_ERROR;
+        /* 只修改保护参数时，直接跳过全部固定板级配置。 */
+        runtime.step = runtime.protection_only ? RUNTIME_VOLTAGE : RUNTIME_BALANCE;
+        return AFE_WAIT;
+    case RUNTIME_BALANCE: ok = configure_balance_off(); break;
+    case RUNTIME_MOS:     ok = configure_mos(); break;
+    case RUNTIME_GP_CADC: ok = configure_gp_cadc(); break;
+    case RUNTIME_CELLS:   ok = configure_cells(runtime.target.cell_mask); break;
+    case RUNTIME_VADC:    ok = configure_vadc(runtime.target.pump); break;
+    case RUNTIME_VOLTAGE: ok = configure_voltage(p, old); break;
+    case RUNTIME_OC1:     ok = configure_oc1(p, old); break;
+    case RUNTIME_OC2:     ok = configure_oc2(p, old); break;
+    case RUNTIME_FINISH:
+        if (runtime.protection_only && !check_protection_update())
+            return AFE_ERROR;
         return finish_registers() ? AFE_OK : AFE_ERROR;
     default:
         return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
@@ -587,13 +622,8 @@ AfeResult afe_recovery_step(uint32_t ms)
 
     if (!ok)
         return AFE_ERROR;
-    ++recovery_step;
+    ++runtime.step;
     return AFE_WAIT;
-}
-
-bool afe_recovery_safe(void)
-{
-    return recovery_valid && recovery_step >= RECOVER_BALANCE;
 }
 
 AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)

@@ -114,6 +114,28 @@ int main(void)
     uint32_t before=test_ms;
     assert(!afe_init(&config,&profile) && test_ms-before==500);
     assert(afe_error_reason==AFE_SETUP_ERR_TIMEOUT && writes==30);
+    startup_stalled=false;
+
+    /* 在线只改短路和一级放电延时，不重配固定寄存器。 */
+    writes=0;
+    config.hw_sc_us=272;
+    config.hw_d1_ms=105;
+    assert(afe_protection_begin(&config,&profile));
+    AfeResult result=AFE_WAIT;
+    for (unsigned i=0;i<10 && result==AFE_WAIT;++i)
+        result=afe_runtime_step();
+    assert(result==AFE_OK && writes==2 && trace[0]==0x63 && trace[1]==0x5b);
+    assert(afe_read_profile(&config,&profile));
+    assert(profile.scd_delay==34 && profile.ocd1_delay==12);
+
+    /* 只改 MCU 恢复参数，AFE 不需要写保护字节。 */
+    writes=0;
+    --config.hw_ov_release_mv;
+    assert(afe_protection_begin(&config,&profile));
+    result=AFE_WAIT;
+    for (unsigned i=0;i<10 && result==AFE_WAIT;++i)
+        result=afe_runtime_step();
+    assert(result==AFE_OK && writes==0 && afe_read_profile(&config,&profile));
     printf("PASS DVC named profile and physical threshold conversion: %u uOhm\n",
            (unsigned)SHUNT_UOHM);
     return 0;

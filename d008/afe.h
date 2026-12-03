@@ -43,9 +43,12 @@ extern volatile bool afe_zero_failed; /* 可选冷启动校零质量失败，独
 /* 同步冷启动：只在 BLE 广播开启前调用。 */
 bool afe_init(const Config *config, AfeProfile *actual);
 bool afe_read_profile(const Config *c,AfeProfile *out);
-void afe_recovery_begin(const Config *config,bool recalibrate);
-AfeResult afe_recovery_step(uint32_t ms);
-bool afe_recovery_safe(void);
+/* 运行中故障恢复：按功能组推进，不执行开机 CAMZ。 */
+void afe_recovery_begin(const Config *config);
+/* 在线硬件保护改参：只更新变化的受控寄存器。 */
+bool afe_protection_begin(const Config *config, const AfeProfile *actual);
+/* 两种运行期事件共用一个短步进，不用于正常上电。 */
+AfeResult afe_runtime_step(void);
 bool afe_read_fets(uint8_t *fet);
 bool afe_confirm_off(uint32_t ms);
 AfeResult afe_sample(const Config *config, uint32_t ms, Sample *out);

@@ -18,7 +18,7 @@ CASES = {
     "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
 }
 LIFECYCLE_SCENARIOS = (
-    (), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",),
+    (), ("cold-init",), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",),
     ("afe-reset",), ("sleep-24h",), ("sleep-1h",), ("sleep-rest",), ("sleep-pack",), ("sleep-uv",),
     ("ota-priority",),
 )

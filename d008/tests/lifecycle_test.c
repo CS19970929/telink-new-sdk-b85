@@ -18,6 +18,7 @@ static bool sample_error;
 static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
+static unsigned fixed_config_writes;
 static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, queued_ota, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off, fail_drive_once;
@@ -131,6 +132,8 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
         drive=value;
         if (value && fail_drive_once) {fail_drive_once=false;return false;}
     }
+    if (reg==0x74 || reg==0x75 || reg==0x55 || (reg>=0x6a && reg<=0x6e) || reg==0x77)
+        ++fixed_config_writes;
     chip[reg]=(chip[reg]&~mask)|(value&mask);
     ++setup_steps;
     return true;
@@ -269,6 +272,7 @@ static void protection_test(void)
     memcpy(write_hw+7,response+3,70);
     write_hw[7+2*4+1]--; /* COV 恢复与 SW 保持独立。 */
     write_hw[7+2*11+1]=105; /* AFE 档位实际为 104 ms。 */
+    unsigned fixed_before=fixed_config_writes;
     assert(exchange(&session,write_hw,sizeof(write_hw),response)==RTU_PENDING);
     assert(!drive && device.hw_applied && device.config.hw_ov_release_mv==3550);
     assert(wait_reply(&session,write_hw,sizeof(write_hw),response)==8);
@@ -276,7 +280,7 @@ static void protection_test(void)
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && !memcmp(response+3,write_hw+7,70));
     read_hw[3]=0x40;
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[4+2*11]==104);
-    assert(device.hw_profile.ocd1_delay==12);
+    assert(device.hw_profile.ocd1_delay==12 && fixed_config_writes==fixed_before);
 
     write_hw[7+2*34+1]&=(uint8_t)~0x40u;
     assert(exchange(&session,write_hw,sizeof(write_hw),response)==5 && response[2]==3);
@@ -674,6 +678,10 @@ int main(int argc,char **argv)
     fail_verify=true;
     assert(device_set_config(&c)==WRITE_FAILED && device.configured && drive==15);
     assert(device.config.capacity_dah!=300 && device.storage_fault);
+    Config denied=device.config;
+    denied.hw_sc_us+=8;
+    assert(device_set_config(&denied)==WRITE_FAILED && drive==15);
+    assert(device.config.hw_sc_us!=denied.hw_sc_us);
     run_for(6500);
     assert(device.configured && device.valid && drive==15 && device.config.capacity_dah==300);
     assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75601500000LL);

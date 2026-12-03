@@ -10,8 +10,8 @@
 #include <string.h>
 
 Device device;
-static enum { SAMPLING, RECOVERING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
-static bool init_storage_pending, defaults_pending, config_committed, boot_logged;
+static enum { SAMPLING, RECONFIGURING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
+static bool init_storage_pending, defaults_pending, config_committed;
 static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
@@ -21,7 +21,7 @@ static uint32_t service_ms, command_shutdown_ms, soc_space_ms;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
 static unsigned config_attempts, soc_attempts, shutdown_errors;
-static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS;
+static uint32_t config_retry_ms;
 static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
 static void powerdown(uint32_t ms);
 static void silence(uint32_t ms);
@@ -54,8 +54,8 @@ static void invalidate_sampling(void)
 static void begin_recovery(void)
 {
     invalidate_sampling();
-    mode = RECOVERING;
-    afe_recovery_begin(&device.config, false);
+    mode = RECONFIGURING;
+    afe_recovery_begin(&device.config);
 }
 
 static void afe_ready(void)
@@ -87,7 +87,7 @@ static void restore_runtime_storage(void)
     if (d->configured && !d->soc.initialized) restore_soc();
     StoreResult log=store_open_log();
     d->storage_fault|=(d->configured && !store_available(SOC_DATA)) || log==STORE_IO_ERROR;
-    if (d->configured && !boot_logged) {history_note(1,0);boot_logged=true;}
+    if (d->configured) history_note(1,0);
 }
 
 /* 读取失败不覆盖正在使用的可信 RAM 配置，也不把 I/O 错误当作空白区。 */
@@ -300,7 +300,7 @@ bool device_refresh_hw(void)
 bool device_busy(void)
 {
     return command_shutdown_pending || config_holding || ota_in_progress() ||
-        mode==RECOVERING || mode>=SHUTDOWN_SAVE;
+        mode==RECONFIGURING || mode>=SHUTDOWN_SAVE;
 }
 
 bool device_request_shutdown(uint32_t ms)
@@ -390,9 +390,8 @@ failed:
     /* 持久化失败不改变合法 RAM 配置、MOS 许可或 AFE 运行状态。 */
 }
 
-static void service_afe_recovery(uint32_t ms)
+static void finish_afe_operation(AfeResult result, uint32_t ms)
 {
-    AfeResult result = afe_recovery_step(ms);
     if (result == AFE_ERROR ||
         (result == AFE_OK && !afe_read_profile(&device.config, &device.hw_profile))) {
         device.hw_error = 4;
@@ -434,8 +433,8 @@ bool device_service(uint32_t ms)
         return false;
     }
     /* 正常上电不经过主循环初始化；只有运行期重配/故障才走恢复入口。 */
-    if (mode == RECOVERING) {
-        service_afe_recovery(ms);
+    if (mode == RECONFIGURING) {
+        finish_afe_operation(afe_runtime_step(), ms);
         return true;
     }
 
@@ -461,7 +460,7 @@ bool device_service(uint32_t ms)
         }
     }
     if (mode==SAMPLING && device.valid && device.configured && !device_busy() &&
-        soc_attempts<STORAGE_ATTEMPTS && ms-soc_retry_ms>=5000 &&
+        !(defaults_pending && !config_committed) && soc_attempts<STORAGE_ATTEMPTS && ms-soc_retry_ms>=5000 &&
         (soc_init_pending || !store_available(SOC_DATA) ||
         device.soc.soc_id<soc_update_id || device.soc.cycle_id<cycle_update_id)) {
         soc_retry_ms=ms;
@@ -478,8 +477,18 @@ WriteResult device_set_config(const Config *c)
     bool same = !memcmp(c, &device.config, sizeof(*c));
     if (same && config_committed)
         return WRITE_DONE;
-    if (mode == RECOVERING)
+    if (mode == RECONFIGURING)
         return WRITE_DEFERRED;
+    /* 已知 journal 不可用时不要先关 MOS；等待安全时机重扫。 */
+    if (!store_available(CONFIG_DATA)) {
+        if (!init_storage_pending) {
+            init_storage_pending = true;
+            config_attempts = 0;
+            config_retry_ms = service_ms;
+        }
+        device.storage_fault = true;
+        return WRITE_FAILED;
+    }
     bool hardware = hardware_changed(c, &device.config);
     if (hardware) {
         if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
@@ -499,9 +508,11 @@ WriteResult device_set_config(const Config *c)
         if (!store_available(CONFIG_DATA)) {
             /* 结果不明：保留已经核验的 RAM/AFE 参数，待重扫确认后再应用。 */
             config_committed = false;
-            init_storage_pending = true;
-            config_attempts = 0;
-            config_retry_ms = service_ms;
+            if (!init_storage_pending) {
+                init_storage_pending = true;
+                config_attempts = 0;
+                config_retry_ms = service_ms;
+            }
             config_holding = false;
             device.storage_fault = true;
             if (hardware) device.hw_error = 3;
@@ -529,9 +540,15 @@ WriteResult device_set_config(const Config *c)
     control_gap(&device.control);
     if (!hardware) return WRITE_DONE;
 
-    /* 运行期重配按功能组推进；RTU 等待实际保护读回。 */
-    device.hw_error=0;
-    begin_recovery();
+    /* 在线硬件改参只写变化的保护字节；RTU 等待实际读回。 */
+    device.hw_error = 0;
+    invalidate_sampling();
+    if (!afe_protection_begin(&device.config, &device.hw_profile)) {
+        device.hw_error = 4;
+        silence(service_ms);
+        return WRITE_FAILED;
+    }
+    mode = RECONFIGURING;
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     return WRITE_DONE;
 }
