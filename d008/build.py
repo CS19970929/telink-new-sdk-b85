@@ -183,7 +183,7 @@ def main():
                  "vendor/common/user_config.c"):
         sources.append(SDK / name)
     sources.extend(APP / (name + ".c") for name in
-                   ("product", "dvc_bus", "afe", "control", "soc", "store", "nor",
+                   ("product", "dvc_bus", "afe", "control", "soc", "sleep", "store", "nor",
                     "history", "device", "registers", "rtu", "radio", "sif", "wired"))
     sources.extend(SDK / path for path in ("drivers/B85/i2c.c", "drivers/B85/uart.c",
                                            "vendor/common/flash_prot.c"))

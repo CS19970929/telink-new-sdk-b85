@@ -5,6 +5,7 @@
 #include "link.h"
 #include "afe.h"
 #include "history.h"
+#include "sleep.h"
 #include "dvc_bus.h"
 #include "update_policy.h"
 #include <string.h>
@@ -14,9 +15,8 @@ static enum { SAMPLING, RECONFIGURING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
 static bool init_storage_pending, defaults_pending, config_committed;
 static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
-static uint32_t fail_ms, quiet_ms, sleep_since[3];
-static uint8_t sleep_tracking;
-enum { SLEEP_UV=4, UV_SHUTDOWN_MS=180000 };
+static uint32_t fail_ms, quiet_ms;
+static Sleep sleep_state;
 static uint32_t service_ms, command_shutdown_ms, soc_space_ms;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
@@ -45,7 +45,6 @@ static void invalidate_sampling(void)
     device.valid = device.hw_applied = false;
     config_holding = false;
     soc_resting = false;
-    sleep_tracking = 0;
     control_sample_interrupted(&device.control);
 }
 
@@ -354,7 +353,7 @@ static void save_initial_config(uint32_t ms)
 
         if (memcmp(&previous, &device.config, sizeof(previous))) {
             control_sample_interrupted(&device.control);
-            sleep_tracking = 0;
+            sleep_reset_rest(&sleep_state);
             if (mode == SAMPLING && hardware_changed(&previous, &device.config)) {
                 if (!afe_confirm_off(ms)) {
                     device.hw_error = 4;
@@ -529,7 +528,7 @@ WriteResult device_set_config(const Config *c)
     if (device.config.full_mv!=c->full_mv || device.config.empty_mv!=c->empty_mv)
         soc_reset_endpoint(&device.soc);
     if (memcmp(&device.config.sleep_low_mv,&c->sleep_low_mv,4*sizeof(uint16_t)))
-        sleep_tracking=0;
+        sleep_reset_rest(&sleep_state);
     device.config=*c;
     config_committed = true;
     init_storage_pending = defaults_pending = false;
@@ -681,7 +680,6 @@ void device_measure(uint32_t tick,uint32_t ms)
     /* 一次普通读失败不改变已确认保护或输出。持续失联和不安全回读走 silence。 */
     if (!sampled) control_sample_interrupted(&d->control);
     if (!d->configured) return;
-    bool voltage_valid=sampled;
     soc_sample(&d->soc,&d->config,&d->sample,&d->outputs,sampled,ms);
     bool rest=sampled && d->sample.ma==0 &&
         d->sample.min_mv>=1500 && d->sample.max_mv<=4500 &&
@@ -691,26 +689,9 @@ void device_measure(uint32_t tick,uint32_t ms)
     soc_resting=rest;
     if (sampled && d->soc.initialized) control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
     uint16_t active=control_third(&d->control);
-    uint8_t sleep_conditions=0;
-    if (voltage_valid) {
-        if (!d->sample.ma) {
-            if (d->sample.min_mv<=d->config.sleep_normal_mv) sleep_conditions|=1u;
-            if (d->sample.min_mv<=d->config.sleep_low_mv) sleep_conditions|=2u;
-        }
-        if (active&((1u<<UV)|(1u<<PACK_UV))) sleep_conditions|=SLEEP_UV;
-    }
-    if (!continuous) sleep_tracking=0;
-    const uint32_t delays[]={d->config.sleep_normal_minutes*60000u,
-        d->config.sleep_low_minutes*60000u,UV_SHUTDOWN_MS};
-    for (unsigned i=0;i<3;++i) {
-        unsigned bit=1u<<i;
-        if (!(sleep_conditions&bit)) continue;
-        if (!(sleep_tracking&bit)) sleep_since[i]=ms;
-        /* 允许已经发生的恢复充电完成。持续保护期间的计时不会被清零。 */
-        if (bit==SLEEP_UV && d->sample.ma<0 && (d->sample.fet&CHARGE)) continue;
-        if (ms-sleep_since[i]>=delays[i]) {powerdown(ms);break;}
-    }
-    sleep_tracking=sleep_conditions;
+    if (sleep_update(&sleep_state,&d->config,&d->sample,sampled,
+                     (active&((1u<<UV)|(1u<<PACK_UV)))!=0))
+        powerdown(ms);
     if (d->afe_fault || d->control.temp_fault) active|=1u<<13;
     if (d->storage_fault) active|=1u<<14;
     history_observe(active,ms);

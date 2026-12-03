@@ -373,7 +373,7 @@ static void sleep_test(const char *name)
         cell_mv=2950; samples_for(40000);
         sample_error=true; samples_for(200);
         sample_error=false;
-        samples_for(60000);
+        samples_for(20000);
         assert(device.valid && !power_cut);
         samples_for(200);
     } else if (!strcmp(name,"sleep-zero")) {

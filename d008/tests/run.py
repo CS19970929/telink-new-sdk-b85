@@ -7,9 +7,10 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"]
+LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "sleep", "registers", "rtu", "afe"]
 CASES = {
     "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
+    "sleep": ["sleep", "product"],
     "dvc_profile": ["afe", "product"], "dvc_profile_200": ["afe", "product"],
     "afe": ["afe", "product"], "afe_zero_enabled": ["afe", "product"], "dvc_bus": ["dvc_bus"],
     "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
