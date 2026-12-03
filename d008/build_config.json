@@ -3,5 +3,5 @@
   "chemistry": "lfp",
   "capacity_dah": 200,
   "sif": "lishen-extended",
-  "refresh_defaults": false
+  "refresh_defaults": true
 }
