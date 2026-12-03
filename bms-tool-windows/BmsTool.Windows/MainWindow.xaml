@@ -41,6 +41,8 @@
                             <Button x:Name="HomeRecordStartButton" Style="{StaticResource CustomerButton}" Margin="0,2,6,2">开始监控</Button>
                             <Button x:Name="HomeRecordStopButton" Style="{StaticResource CustomerButton}" Margin="0,2,6,2">停止</Button>
                             <Button x:Name="HomeRecordExportButton" Style="{StaticResource CustomerButton}" Margin="0,2,6,2">导出 CSV / Excel</Button>
+                            <Button x:Name="D008MacQrLabelsButton" Content="D008 MAC 二维码" Click="ShowD008MacQrLabels_Click"
+                                    Style="{StaticResource CustomerButton}" Margin="0,2,6,2"/>
                             <TextBlock x:Name="HomeRecordStatusText" Text="未开始" VerticalAlignment="Center" Foreground="DimGray"
                                        MaxWidth="340" TextTrimming="CharacterEllipsis"/>
                         </WrapPanel>

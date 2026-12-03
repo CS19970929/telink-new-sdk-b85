@@ -29,6 +29,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Page Include="..\Shared\MacQrLabelsWindow.xaml" Link="MacQrLabelsWindow.xaml" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="afe-register-catalog.json" LogicalName="BmsFactoryTest.AfeRegisterCatalog" />

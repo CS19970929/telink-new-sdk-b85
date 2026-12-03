@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.104.2" />
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+    <PackageReference Include="ZXing.Net" Version="0.16.9" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,5 +21,6 @@
          explicit enable-afe-hw-editor launch flag and protected-feature
          authentication are both present. -->
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Page Include="..\Shared\MacQrLabelsWindow.xaml" Link="MacQrLabelsWindow.xaml" />
   </ItemGroup>
 </Project>
