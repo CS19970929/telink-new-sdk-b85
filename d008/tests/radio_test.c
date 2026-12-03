@@ -67,7 +67,10 @@ static void disconnect_before_ota_finish(void)
 int main(void)
 {
     product_radio_init();
-    assert(negotiated_mtu==65 && flash_locked);
+    assert(negotiated_mtu==65 && flash_locked && !advertising);
+    device.afe_fault=true;
+    product_radio_start();
+    assert(advertising); /* AFE 失败也必须开启广播和 OTA。 */
     state=BLS_LINK_STATE_CONN;
     ccc[0]=ota_ccc[0]=1;
     union {

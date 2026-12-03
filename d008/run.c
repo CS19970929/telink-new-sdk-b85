@@ -54,7 +54,10 @@ _attribute_ram_code_ int main(void)
     bls_pm_registerAppWakeupLowPowerCb(app_wake);
     bls_pm_registerFuncBeforeSuspend(before_suspend);
     bls_app_registerEventCallback(BLT_EV_FLAG_SUSPEND_EXIT,sleep_exit);
-    device_init(); wired_init();
+    /* SDK/Flash 基础环境已就绪，但广播尚未开启。AFE 在 device_init 内同步完成。 */
+    device_init();
+    wired_init();
+    product_radio_start();
     uint32_t phase=clock_time(), last=phase, last_sample=phase, ms=0, fraction=0;
     wd_set_interval_ms(2000,TICKS_PER_MS); wd_clear(); wd_start();
     irq_enable(); wake_due=true;

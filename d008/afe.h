@@ -43,9 +43,9 @@ extern volatile bool afe_zero_failed; /* 可选冷启动校零质量失败，独
 /* 同步冷启动：只在 BLE 广播开启前调用。 */
 bool afe_init(const Config *config, AfeProfile *actual);
 bool afe_read_profile(const Config *c,AfeProfile *out);
-void afe_begin(const Config *config,bool recalibrate);
-AfeResult afe_setup_step(uint32_t ms);
-bool afe_setup_safe(void);
+void afe_recovery_begin(const Config *config,bool recalibrate);
+AfeResult afe_recovery_step(uint32_t ms);
+bool afe_recovery_safe(void);
 bool afe_read_fets(uint8_t *fet);
 bool afe_confirm_off(uint32_t ms);
 AfeResult afe_sample(const Config *config, uint32_t ms, Sample *out);

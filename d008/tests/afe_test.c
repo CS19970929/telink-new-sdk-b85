@@ -119,7 +119,7 @@ DvcStartupResult dvc_startup_off(DvcStartup *startup)
 static AfeResult setup_step(void)
 {
     setup_ms+=25;
-    return afe_setup_step(setup_ms);
+    return afe_recovery_step(setup_ms);
 }
 
 static AfeResult complete_setup(void)
@@ -134,7 +134,7 @@ static void charger_wake(const Config *config)
     unsigned previous_camz=camz_writes;
     test_cc2=-2400;
     status=0x80; /* PD 已置位，CC2/VADC 尚未就绪。 */
-    afe_begin(config,true);
+    afe_recovery_begin(config,true);
     assert(complete_setup()==AFE_OK && camz_writes==previous_camz);
     Sample sample;
     assert(afe_sample(config,0,&sample)==AFE_WAIT);
@@ -148,7 +148,7 @@ static void charger_wake(const Config *config)
     /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
     status=0x50;
     unsigned initial_reads=status_reads;
-    afe_begin(config,true);
+    afe_recovery_begin(config,true);
     for (unsigned i=0;i<40 && status_reads==initial_reads;++i) assert(setup_step()==AFE_WAIT);
     assert(status_reads==initial_reads+1);
     status=0x80;
@@ -156,7 +156,7 @@ static void charger_wake(const Config *config)
 #endif
 
     failed_block=0x01;
-    afe_begin(config,true);
+    afe_recovery_begin(config,true);
     assert(complete_setup()==AFE_ERROR && camz_writes==previous_camz);
     failed_block=0xff;
     test_cc2=0;
@@ -168,7 +168,7 @@ static void post_camz_deadline(const Config *config,bool stalled)
     status=0x50;
     camz_stuck=true;
     unsigned initial_reads=status_reads, initial_camz=camz_writes;
-    afe_begin(config,true);
+    afe_recovery_begin(config,true);
     for (unsigned i=0;i<40 && status_reads==initial_reads;++i) assert(setup_step()==AFE_WAIT);
     assert(status_reads==initial_reads+1);
     uint32_t zero_start=setup_ms;
@@ -201,7 +201,7 @@ int main(void)
     Config config;
     config_defaults(&config,16,false);
     failed_block=0x06;
-    afe_begin(&config,false);
+    afe_recovery_begin(&config,false);
     assert(setup_step()==AFE_ERROR && settings_written==1 && first_settings[0]==0x51);
     assert(afe_error_reg==0x06 && afe_error_reason==AFE_SETUP_ERR_READ);
     failed_block=0xff;
@@ -212,12 +212,12 @@ int main(void)
     cadc_ctrl=0x2c;
     register_image[0x6e]=0xcd;
     register_image[0x5f]=0x80;
-    afe_begin(&config,false);
+    afe_recovery_begin(&config,false);
     assert(setup_step()==AFE_WAIT && settings_written==0);
     assert(setup_step()==AFE_WAIT && settings_written==0);
-    assert(setup_step()==AFE_WAIT && !afe_setup_safe() && alarm==COV && scd_disables==1);
-    assert(setup_step()==AFE_WAIT && !afe_setup_safe());
-    assert(setup_step()==AFE_WAIT && afe_setup_safe());
+    assert(setup_step()==AFE_WAIT && !afe_recovery_safe() && alarm==COV && scd_disables==1);
+    assert(setup_step()==AFE_WAIT && !afe_recovery_safe());
+    assert(setup_step()==AFE_WAIT && afe_recovery_safe());
     assert(complete_setup()==AFE_OK && camz_writes==D008_ENABLE_ZERO_CALIBRATION && gp123_mode==0x09 && measure_mode==0x2a);
     assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
     const uint8_t wake_settings[]={
@@ -251,7 +251,7 @@ int main(void)
     for (uint8_t on=1;on<=8;on<<=1) {
         fet_status=on;
         settings_written=0;
-        afe_begin(&config,false);
+        afe_recovery_begin(&config,false);
         assert(setup_step()==AFE_ERROR && settings_written==1 && scd_disables==1);
     }
     fet_status=0;
@@ -260,7 +260,7 @@ int main(void)
     config.hw_sc_a10=2000; /* 设备保存的值继续进入寄存器。 */
     settings_written=0;
     alarm=SCD;
-    afe_begin(&config,false);
+    afe_recovery_begin(&config,false);
     assert(complete_setup()==AFE_OK && camz_writes==D008_ENABLE_ZERO_CALIBRATION && sc_setting==0x45);
     const uint8_t profile_settings[]={0x51,0x63,0x62};
     assert(!memcmp(first_settings,profile_settings,sizeof(profile_settings)));
@@ -269,20 +269,20 @@ int main(void)
     /* 清除未确认时保持关闭。延时提交失败后可从已关闭的默认档重试。 */
     sc_setting=0x40;
     scd_stuck=true;
-    afe_begin(&config,false);
-    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    afe_recovery_begin(&config,false);
+    assert(setup_step()==AFE_ERROR && !afe_recovery_safe() && sc_setting==0);
     scd_stuck=false;
     sc_setting=0x40;
     failed_setting=0x63;
-    afe_begin(&config,false);
+    afe_recovery_begin(&config,false);
     assert(setup_step()==AFE_WAIT && alarm==0 && sc_setting==0);
-    assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    assert(setup_step()==AFE_ERROR && !afe_recovery_safe() && sc_setting==0);
     assert(afe_error_reg==0x63 && afe_error_reason==AFE_SETUP_ERR_WRITE_VERIFY);
     failed_setting=0xff;
 
     /* 正式短路保护重新使能后出现的新 SCD 仍须进入工作采样。 */
     scd_on_enable=true;
-    afe_begin(&config,false);
+    afe_recovery_begin(&config,false);
     assert(complete_setup()==AFE_OK && sc_setting==0x45 && alarm==SCD);
     assert(scd_disables==3 && alarm_writes==0);
     scd_on_enable=false;
@@ -336,11 +336,11 @@ int main(void)
 #if D008_ENABLE_ZERO_CALIBRATION
     status=0x50;
     test_cc2=2400;
-    afe_begin(&config,true);
+    afe_recovery_begin(&config,true);
     assert(complete_setup()==AFE_ERROR && camz_writes==1); /* 有电流时不触发 CAMZ。 */
     test_cc2=0;
     camz_stuck=true;
-    afe_begin(&config,true);
+    afe_recovery_begin(&config,true);
     AfeResult result=AFE_WAIT;
     for (unsigned i=0;i<120 && result==AFE_WAIT;++i) {
         result=setup_step();
@@ -355,7 +355,7 @@ int main(void)
     test_cc2=2400;
     camz_stuck=true;
     config.offset_ma=500; config.gain_ppm=1020000;
-    afe_begin(&config,true);
+    afe_recovery_begin(&config,true);
     assert(complete_setup()==AFE_OK && camz_writes==0 && !(cadc_ctrl&1u));
     assert(afe_sample(&config,0,&s)==AFE_WAIT);
     status=0x40;

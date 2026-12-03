@@ -36,7 +36,7 @@ enum { CMD_OTA_START=0xff01, CMD_OTA_START_EXT=0xff03, CMD_OTA_RESULT=0xff06,
        No_Security=0, BLT_EV_FLAG_TERMINATE=4, DT_FLAGS=1, DT_COMPLETE_LOCAL_NAME=9,
        ADV_INTERVAL_500MS=800, ADV_TYPE_CONNECTABLE_UNDIRECTED=0,
        OWN_ADDRESS_RANDOM=1, OWN_ADDRESS_PUBLIC=0, BLT_ENABLE_ADV_ALL=7, ADV_FP_NONE=0,
-       RF_POWER_P0dBm=0, BLC_ADV_ENABLE=1 };
+       RF_POWER_P0dBm=0, BLC_ADV_DISABLE=0, BLC_ADV_ENABLE=1 };
 #define TELINK_SPP_UUID_SERVICE 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 #define TELINK_SPP_DATA_SERVER2CLIENT TELINK_SPP_UUID_SERVICE
 #define TELINK_SPP_DATA_CLIENT2SERVER TELINK_SPP_UUID_SERVICE
@@ -47,7 +47,7 @@ static unsigned state, ota_calls, notify_blocked, notices, last_manual_latency;
 static unsigned restored_interval, restored_latency, restored_timeout, negotiated_mtu;
 static uint8_t notifications[256], ota_failure;
 static unsigned notification_size;
-static bool flash_locked;
+static bool flash_locked, advertising;
 static unsigned blc_flash_capacity=FLASH_SIZE_512K;
 static u32 ota_program_bootAddr=0x20000, ota_program_offset=0x20000;
 static u32 ota_firmware_max_size=124*1024, flash_sector_mac_address=0x76000;
@@ -96,6 +96,6 @@ static void flash_read_page(u32 address,u32 size,u8 *value)
 #define bls_ll_setScanRspData(p,n) ((void)(p),(void)(n))
 #define bls_ll_setAdvParam(...) ((void)0)
 #define rf_set_power_level_index(n) ((void)(n))
-#define bls_ll_setAdvEnable(n) ((void)(n))
+#define bls_ll_setAdvEnable(n) ((void)(advertising=((n)==BLC_ADV_ENABLE)))
 static int otaWrite(void *packet);
 static unsigned blc_gatt_pushHandleValueNotify(unsigned handle,unsigned attr,const u8 *p,unsigned n);

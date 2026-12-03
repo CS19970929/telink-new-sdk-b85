@@ -10,8 +10,8 @@
 #include <string.h>
 
 Device device;
-static enum { SETUP, INIT_STORAGE, SAMPLING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
-static bool init_storage_pending, defaults_pending, boot_storage_pending, boot_logged;
+static enum { SAMPLING, RECOVERING, QUIET, SHUTDOWN_SAVE, SHUTDOWN } mode;
+static bool init_storage_pending, defaults_pending, config_committed, boot_logged;
 static bool failing, config_holding, ota_holding;
 static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms, sleep_since[3];
@@ -24,6 +24,8 @@ static unsigned config_attempts, soc_attempts, shutdown_errors;
 static uint32_t config_retry_ms=0u-CONFIG_RETRY_MS;
 static bool command_shutdown_pending, shutdown_bus, shutdown_soc_saved;
 static void powerdown(uint32_t ms);
+static void silence(uint32_t ms);
+static void save_initial_config(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
 enum { OUTPUT_SAMPLE_MAX_AGE_MS = 250, CURRENT_MAX_AGE_MS = 400, COMMAND_REPLY_MS = 500 };
@@ -40,13 +42,36 @@ static bool ota_in_progress(void)
     return ota_holding || update_preparing() || update_active();
 }
 
-static void begin_setup(bool recalibrate)
+static void invalidate_sampling(void)
 {
-    mode=SETUP; device.valid=device.sample_readable=device.hw_applied=false; config_holding=false;
-    current_seen=soc_resting=false;
-    sleep_tracking=0;
+    device.valid = device.sample_readable = device.hw_applied = false;
+    config_holding = false;
+    current_seen = soc_resting = false;
+    sleep_tracking = 0;
     control_gap(&device.control);
-    afe_begin(&device.config,recalibrate);
+}
+
+static void begin_recovery(void)
+{
+    invalidate_sampling();
+    mode = RECOVERING;
+    afe_recovery_begin(&device.config, false);
+}
+
+static void afe_ready(void)
+{
+    mode = SAMPLING;
+    device.hw_applied = true;
+    device.hw_error = 0;
+    failing = false;
+}
+
+/* 装配和硬件保护变化才要求重新配置 AFE。 */
+static bool hardware_changed(const Config *a, const Config *b)
+{
+    return a->cells != b->cells || a->nmc != b->nmc ||
+        memcmp(&a->hw_ov_mv, &b->hw_ov_mv,
+               (const uint8_t *)&a->balance_on - (const uint8_t *)&a->hw_ov_mv) != 0;
 }
 
 static void restore_soc(void)
@@ -65,47 +90,81 @@ static void restore_runtime_storage(void)
     if (d->configured && !boot_logged) {history_note(1,0);boot_logged=true;}
 }
 
-static void load_config(void)
+/* 读取失败不覆盖正在使用的可信 RAM 配置，也不把 I/O 错误当作空白区。 */
+static bool load_config(void)
 {
-    unsigned previous_capacity=device.config.capacity_dah;
-    unsigned previous_full=device.config.full_mv, previous_empty=device.config.empty_mv;
-    Config defaults;
-    config_defaults(&defaults,D008_CELLS,D008_NMC);
-    StoreResult state=store_open_config(&device.config);
-    if (state==STORE_IO_ERROR) device.storage_fault=true;
-    if (state!=STORE_VALID) device.config=defaults;
-    /* 兼容旧 CONFIG V4：退役出厂代号不触发续做或额外写入。 */
-    device.config.reserved=0;
-    Config updated=device.config;
-    defaults_pending=config_apply_defaults(&updated,&defaults,D008_DEFAULTS_ID);
-    bool changed=defaults_pending;
-    changed|=config_apply_updates(&updated);
-    if (changed && config_valid(&updated)) device.config=updated;
-    else if (changed) {
-        changed=defaults_pending=false;
-        device.storage_fault=true;
+    unsigned previous_capacity = device.config.capacity_dah;
+    unsigned previous_full = device.config.full_mv;
+    unsigned previous_empty = device.config.empty_mv;
+    Config defaults, selected;
+    config_defaults(&defaults, D008_CELLS, D008_NMC);
+    StoreResult state = store_open_config(&selected);
+
+    if (state == STORE_IO_ERROR) {
+        device.storage_fault = true;
+        if (device.configured)
+            return false;
     }
+    if (state != STORE_VALID)
+        selected = defaults;
+
+    /* 兼容旧 CONFIG V4：退役出厂代号不触发续做或额外写入。 */
+    selected.reserved = 0;
+    Config updated = selected;
+    defaults_pending = config_apply_defaults(&updated, &defaults, D008_DEFAULTS_ID);
+    bool changed = defaults_pending;
+    changed |= config_apply_updates(&updated);
+    if (changed && config_valid(&updated)) {
+        selected = updated;
+    } else if (changed) {
+        changed = defaults_pending = false;
+        device.storage_fault = true;
+    }
+    if (!config_valid(&selected)) {
+        selected = defaults;
+        changed = true;
+        device.storage_fault = true;
+    }
+
+    device.config = selected;
     if (device.soc.initialized) {
-        if (previous_capacity!=device.config.capacity_dah) {
-            soc_resize(&device.soc,previous_capacity,device.config.capacity_dah);
-            soc_init_pending=true;
+        if (previous_capacity != device.config.capacity_dah) {
+            soc_resize(&device.soc, previous_capacity, device.config.capacity_dah);
+            soc_init_pending = true;
         }
-        if (previous_full!=device.config.full_mv || previous_empty!=device.config.empty_mv)
+        if (previous_full != device.config.full_mv || previous_empty != device.config.empty_mv)
             soc_reset_endpoint(&device.soc);
     }
-    device.configured=state==STORE_VALID && !changed;
-    init_storage_pending=(state==STORE_VALID && changed) ||
-        state==STORE_BLANK || state==STORE_BAD || state==STORE_IO_ERROR;
+
+    /* 可信 RAM 配置与 Flash 持久化独立。 */
+    device.configured = config_valid(&device.config);
+    config_committed = state == STORE_VALID && !changed && device.configured;
+    init_storage_pending = !config_committed && device.configured;
+    return state != STORE_IO_ERROR;
 }
 
 void device_init(void)
 {
     load_config();
-    device.allowed=device.configured ? CHARGE|DISCHARGE : 0;
+    device.allowed = device.configured ? CHARGE | DISCHARGE : 0;
+
+    gpio_write(GPIO_PD7, 1);
+    dvc_bus_init();
+
+    /* BLE 未广播：正常上电一次完成 AFE 配置和实际保护回读。 */
+    if (device.configured && afe_init(&device.config, &device.hw_profile)) {
+        afe_ready();
+        if (init_storage_pending && store_available(CONFIG_DATA))
+            save_initial_config(0);
+    } else {
+        device.hw_error = 4;
+        silence(0);
+    }
+
     restore_runtime_storage();
-    boot_storage_pending=init_storage_pending;
-    gpio_write(GPIO_PD7,1); dvc_bus_init();
-    begin_setup(true);
+    /* 无论 AFE 或业务 Flash 是否成功，main 都继续启动通信及 OTA。 */
+    if (init_storage_pending)
+        config_retry_ms = 0;
 }
 
 static WriteResult save_soc(const Soc *candidate)
@@ -125,8 +184,9 @@ static WriteResult save_soc(const Soc *candidate)
 SaveStep device_checkpoint(bool *soc_saved)
 {
     if (update_active()) return SAVE_ERROR;
-    /* 装配迁移期间保留已提交的业务域，启动后继续处理。 */
-    if (!device.configured) return ota_holding?SAVE_DONE:SAVE_ERROR;
+    /* 装配默认刷新尚未提交时保留旧业务快照，OTA 仍可继续。 */
+    if (!device.configured || (defaults_pending && !config_committed))
+        return ota_holding?SAVE_DONE:SAVE_ERROR;
     if (ota_holding && !device.soc.initialized) *soc_saved=true;
     if (!*soc_saved) {
         WriteResult result=save_soc(&device.soc);
@@ -240,7 +300,7 @@ bool device_refresh_hw(void)
 bool device_busy(void)
 {
     return command_shutdown_pending || config_holding || ota_in_progress() ||
-        mode==SETUP || mode==INIT_STORAGE || mode>=SHUTDOWN_SAVE;
+        mode==RECOVERING || mode>=SHUTDOWN_SAVE;
 }
 
 bool device_request_shutdown(uint32_t ms)
@@ -283,25 +343,62 @@ static void finish_powerdown(void)
 
 static void save_initial_config(uint32_t ms)
 {
-    /* 提交可能已生效，读回未确认时重扫。静默期间可提交数据，I²C 仍完全停止。 */
-    store_deferred=false;
-    if (!store_available(CONFIG_DATA)) load_config();
-    bool saved=device.configured || (init_storage_pending &&
-        store_append(CONFIG_DATA,&device.config,sizeof(device.config)));
-    config_retry_ms=ms;
-    if (saved) {
-        init_storage_pending=defaults_pending=false;
-        device.configured=true;
-        if (boot_storage_pending) device.allowed=CHARGE|DISCHARGE;
-        boot_storage_pending=false;
-        restore_runtime_storage();
-        if (mode!=QUIET) begin_setup(false);
-    } else {
-        if (!store_deferred) {
-            device.storage_fault=true;
-            if (++config_attempts>=STORAGE_ATTEMPTS) init_storage_pending=false;
+    config_retry_ms = ms;
+    store_deferred = false;
+
+    if (!store_available(CONFIG_DATA)) {
+        /* 提交结果不明时先重扫。只在初始化/恢复之外重载配置。 */
+        Config previous = device.config;
+        bool had_config = device.configured;
+        if (!load_config())
+            goto failed;
+        if (!had_config && device.configured)
+            device.allowed = CHARGE | DISCHARGE;
+
+        if (memcmp(&previous, &device.config, sizeof(previous))) {
+            control_gap(&device.control);
+            sleep_tracking = 0;
+            if (mode == SAMPLING && hardware_changed(&previous, &device.config)) {
+                if (!afe_confirm_off(ms)) {
+                    device.hw_error = 4;
+                    silence(ms);
+                } else {
+                    device.outputs = (Outputs){0};
+                    device.sample.fet = 0;
+                    begin_recovery();
+                    bls_pm_setSuspendMask(SUSPEND_DISABLE);
+                }
+                return;
+            }
         }
-        if (mode!=QUIET) mode=SETUP;
+    }
+
+    if (config_committed ||
+        (device.configured && store_append(CONFIG_DATA, &device.config, sizeof(device.config)))) {
+        init_storage_pending = defaults_pending = false;
+        config_committed = true;
+        config_attempts = 0;
+        return;
+    }
+
+failed:
+    if (!store_deferred) {
+        device.storage_fault = true;
+        if (++config_attempts >= STORAGE_ATTEMPTS)
+            init_storage_pending = false;
+    }
+    /* 持久化失败不改变合法 RAM 配置、MOS 许可或 AFE 运行状态。 */
+}
+
+static void service_afe_recovery(uint32_t ms)
+{
+    AfeResult result = afe_recovery_step(ms);
+    if (result == AFE_ERROR ||
+        (result == AFE_OK && !afe_read_profile(&device.config, &device.hw_profile))) {
+        device.hw_error = 4;
+        silence(ms);
+    } else if (result == AFE_OK) {
+        afe_ready();
     }
 }
 
@@ -336,29 +433,25 @@ bool device_service(uint32_t ms)
         powerdown(ms);
         return false;
     }
-    bool save_due=init_storage_pending && ms-config_retry_ms>=CONFIG_RETRY_MS && !wired_busy();
-    if (mode==SETUP) {
-        AfeResult result=afe_setup_step(ms);
-        if (result==AFE_ERROR || (result==AFE_OK &&
-            !afe_read_profile(&device.config,&device.hw_profile))) {
-            device.hw_error=4;
-            silence(ms);
-        } else if (save_due && afe_setup_safe()) {
-            mode=INIT_STORAGE;
-        } else if (result==AFE_OK) {
-            mode=SAMPLING;
-            device.hw_applied=true;
-            device.hw_error=0;
-            failing=false;
-        }
-    } else if (mode==INIT_STORAGE) {
-        save_initial_config(ms);
-    } else if (mode==QUIET) {
-        if (save_due && defaults_pending) save_initial_config(ms);
-        if (ms-quiet_ms>=5000) begin_setup(true);
-    } else if (mode==SAMPLING && save_due) {
-        mode=INIT_STORAGE;
+    /* 正常上电不经过主循环初始化；只有运行期重配/故障才走恢复入口。 */
+    if (mode == RECOVERING) {
+        service_afe_recovery(ms);
+        return true;
     }
+
+    bool save_due = init_storage_pending && ms-config_retry_ms >= CONFIG_RETRY_MS &&
+                    !wired_busy() && !config_holding &&
+                    blc_ll_getCurrentState() != BLS_LINK_STATE_CONN;
+    if (mode == QUIET) {
+        if (save_due && (defaults_pending || !store_available(CONFIG_DATA)))
+            save_initial_config(ms);
+        if (ms-quiet_ms >= 5000 && device.configured)
+            begin_recovery();
+        return true;
+    }
+
+    if (mode == SAMPLING && save_due)
+        save_initial_config(ms);
     if (mode==SAMPLING && device.valid && device.configured && !wired_busy() &&
         blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
         if (!store_prepare_space(CONFIG_DATA) && !store_deferred) device.storage_fault=true;
@@ -382,8 +475,12 @@ WriteResult device_set_config(const Config *c)
     if (!device.configured || command_shutdown_pending || mode>=SHUTDOWN_SAVE ||
         ota_in_progress() || c->cells!=device.config.cells || c->nmc!=device.config.nmc || !config_valid(c))
         return WRITE_FAILED;
-    bool hardware=memcmp(&c->hw_ov_mv,&device.config.hw_ov_mv,
-               (const uint8_t *)&c->balance_on-(const uint8_t *)&c->hw_ov_mv)!=0;
+    bool same = !memcmp(c, &device.config, sizeof(*c));
+    if (same && config_committed)
+        return WRITE_DONE;
+    if (mode == RECOVERING)
+        return WRITE_DEFERRED;
+    bool hardware = hardware_changed(c, &device.config);
     if (hardware) {
         if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
         if (!config_holding) {
@@ -398,15 +495,16 @@ WriteResult device_set_config(const Config *c)
             device.sample.fet=0;
         }
     }
-    if (!memcmp(c,&device.config,sizeof(*c))) return WRITE_DONE;
     if (!store_append(CONFIG_DATA,c,sizeof(*c))) {
         if (!store_available(CONFIG_DATA)) {
-            /* 读回失去权威时不再运行旧 RAM 参数，下次先读已提交记录。 */
-            device.configured=false;
-            init_storage_pending=true;
-            device.storage_fault=true;
-            if (hardware) device.hw_error=3;
-            if (mode!=QUIET) silence(service_ms);
+            /* 结果不明：保留已经核验的 RAM/AFE 参数，待重扫确认后再应用。 */
+            config_committed = false;
+            init_storage_pending = true;
+            config_attempts = 0;
+            config_retry_ms = service_ms;
+            config_holding = false;
+            device.storage_fault = true;
+            if (hardware) device.hw_error = 3;
             return WRITE_FAILED;
         }
         if (store_deferred) return WRITE_DEFERRED;
@@ -425,12 +523,15 @@ WriteResult device_set_config(const Config *c)
     if (memcmp(&device.config.sleep_low_mv,&c->sleep_low_mv,4*sizeof(uint16_t)))
         sleep_tracking=0;
     device.config=*c;
+    config_committed = true;
+    init_storage_pending = defaults_pending = false;
+    config_attempts = 0;
     control_gap(&device.control);
     if (!hardware) return WRITE_DONE;
 
-    /* 主循环逐个寄存器同步。RTU 在实际读回前保留原请求。 */
+    /* 运行期重配按功能组推进；RTU 等待实际保护读回。 */
     device.hw_error=0;
-    begin_setup(false);
+    begin_recovery();
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     return WRITE_DONE;
 }

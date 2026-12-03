@@ -449,6 +449,10 @@ bool afe_init(const Config *config, AfeProfile *actual)
 
     reset_measurement();
     afe_zero_failed = false;
+#if D008_ENABLE_ZERO_CALIBRATION
+    /* 即使冷启动提前失败，运行期恢复也不自动重做开机校零。 */
+    zero_checked = true;
+#endif
     if (!prepare_config(config, &init))
         return false;
 
@@ -515,11 +519,17 @@ bool afe_init(const Config *config, AfeProfile *actual)
     }
 #endif
 
-    return finish_registers() && afe_read_profile(config, actual);
+    if (!finish_registers() || !afe_read_profile(config, actual))
+        return false;
+#if D008_ENABLE_ZERO_CALIBRATION
+    return init_time_ok(zero_start, INIT_ZERO_BUDGET_MS);
+#else
+    return init_time_ok(started, INIT_CONFIG_BUDGET_MS);
+#endif
 }
 
 /* 运行中才需要非阻塞恢复。每次处理一个短功能组，由主循环保障 BLE。 */
-void afe_begin(const Config *config, bool recalibrate)
+void afe_recovery_begin(const Config *config, bool recalibrate)
 {
     reset_measurement();
     recovery_valid = prepare_config(config, &recovery_config);
@@ -534,7 +544,7 @@ void afe_begin(const Config *config, bool recalibrate)
 #endif
 }
 
-AfeResult afe_setup_step(uint32_t ms)
+AfeResult afe_recovery_step(uint32_t ms)
 {
     bool ok;
     const AfeProfile *p = &recovery_config.protection;
@@ -581,7 +591,7 @@ AfeResult afe_setup_step(uint32_t ms)
     return AFE_WAIT;
 }
 
-bool afe_setup_safe(void)
+bool afe_recovery_safe(void)
 {
     return recovery_valid && recovery_step >= RECOVER_BALANCE;
 }

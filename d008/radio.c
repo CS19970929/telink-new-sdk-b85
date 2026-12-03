@@ -235,7 +235,14 @@ void product_radio_init(void)
     bls_ll_setAdvData((u8 *)adv,sizeof(adv)); bls_ll_setScanRspData(scan,sizeof(name)+1);
     bls_ll_setAdvParam(ADV_INTERVAL_500MS,ADV_INTERVAL_500MS,ADV_TYPE_CONNECTABLE_UNDIRECTED,
         random?OWN_ADDRESS_RANDOM:OWN_ADDRESS_PUBLIC,0,0,BLT_ENABLE_ADV_ALL,ADV_FP_NONE);
-    rf_set_power_level_index(RF_POWER_P0dBm); bls_ll_setAdvEnable(BLC_ADV_ENABLE);
+    rf_set_power_level_index(RF_POWER_P0dBm);
+    bls_ll_setAdvEnable(BLC_ADV_DISABLE);
+}
+
+void product_radio_start(void)
+{
+    /* 不以 AFE、参数、采样或存储成功作为广播/OTA 门禁。 */
+    bls_ll_setAdvEnable(BLC_ADV_ENABLE);
 }
 bool product_radio_request_pending(void) {return request_size!=0 || update_preparing();}
 

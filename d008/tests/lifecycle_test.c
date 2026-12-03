@@ -463,6 +463,7 @@ static void defaults_test(bool refresh)
     device_init();
     assert(advertising);
     if (!refresh) {
+        assert(device.hw_applied && setup_steps>=30 && !drive);
         run_for(2400);
         assert(device.configured && device.valid && drive==15 && device.config.cells==16);
         assert(flash_writes==writes && !memcmp(&old,&device.config,sizeof(old)));
@@ -470,7 +471,7 @@ static void defaults_test(bool refresh)
         return;
     }
 
-    assert(device.config.cells==23 && !device.configured);
+    assert(device.config.cells==23 && device.configured && !device.hw_applied && !drive);
     device_prepare_ota(); /* 建档等待期间 AFE 失联。 */
     unsigned reads=dvc_reads;
     bool soc_saved=false;
@@ -548,6 +549,22 @@ int main(int argc,char **argv)
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true);return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-preserve")) {defaults_test(false);return 0;}
+    if (argc>1 && !strcmp(argv[1],"cold-init")) {
+        memset(flash,255,sizeof(flash));
+        powered=true;
+        deny_writes=true;
+        device_init();
+        assert(device.configured && device.hw_applied && !drive && setup_steps>=30);
+        assert(device.storage_fault && !wrote_config);
+        unsigned steps=setup_steps;
+        run_for(1000);
+        assert(device.valid && drive==15 && setup_steps==steps+1);
+        deny_writes=false;
+        run_for(6000);
+        assert(wrote_config && device.hw_applied && drive==15 && setup_steps==steps+1);
+        puts("PASS cold init: synchronous AFE, failed CONFIG save is not a MOS gate");
+        return 0;
+    }
     bool restart=argc>1 && !strcmp(argv[1],"legacy-factory-restart");
     bool save_fails=argc>1 && !strcmp(argv[1],"shutdown-io");
     seed_flash(restart);
@@ -576,14 +593,15 @@ int main(int argc,char **argv)
         return 0;
     }
     run_for(1000);
-    assert(!device.configured && !drive && !wrote_config);
+    assert(device.configured && !device.hw_applied && !drive && !wrote_config);
     powered=true;
     deny_writes=true;
     run_for(5000);
-    assert(!device.configured && !drive);
+    assert(device.configured && device.hw_applied && device.valid && drive==15);
+    assert(device.storage_fault && !wrote_config);
     deny_writes=false;
     run_for(6000);
-    assert(device.configured && device.valid && drive==15 && !write_before_setup);
+    assert(device.configured && device.valid && drive==15 && !write_before_setup && wrote_config);
     assert(device.soc.state.percent==70 && soc_cycles(&device.soc,&device.config)==5);
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
@@ -654,7 +672,8 @@ int main(int argc,char **argv)
     c.capacity_dah=300;
     device.soc.state.remaining_uas+=1000000;
     fail_verify=true;
-    assert(device_set_config(&c)==WRITE_FAILED && !device.configured && !drive);
+    assert(device_set_config(&c)==WRITE_FAILED && device.configured && drive==15);
+    assert(device.config.capacity_dah!=300 && device.storage_fault);
     run_for(6500);
     assert(device.configured && device.valid && drive==15 && device.config.capacity_dah==300);
     assert(device.soc.state.percent==70 && device.soc.state.remaining_uas==75601500000LL);

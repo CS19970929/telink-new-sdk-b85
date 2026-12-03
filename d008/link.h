@@ -3,7 +3,8 @@
 #include <stdbool.h>
 bool update_active(void);
 bool update_preparing(void);
-void product_radio_init(void);
+void product_radio_init(void); /* SDK/Flash/OTA 基础配置，不开启广播。 */
+void product_radio_start(void); /* device_init 返回后无条件开启广播。 */
 void product_radio_poll(uint32_t ms);
 bool product_radio_reply_pending(void);
 bool product_radio_request_pending(void);
