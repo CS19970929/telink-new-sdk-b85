@@ -2,9 +2,42 @@
 #include "product.h"
 
 typedef enum { AFE_WAIT, AFE_OK, AFE_ERROR, AFE_UNSAFE, AFE_PARTIAL } AfeResult;
+/* AFE 实际寄存器字节，不是 Flash 格式；字段与手册地址一一对应。 */
 typedef struct {
-    uint8_t current[11], voltage[4];
+    uint8_t ocd1_threshold;   /* 0x59 */
+    uint8_t occ1_threshold;   /* 0x5A */
+    uint8_t ocd1_delay;       /* 0x5B */
+    uint8_t occ1_delay;       /* 0x5C */
+    uint8_t ocd2_threshold;   /* 0x5E */
+    uint8_t occ2_threshold;   /* 0x5F */
+    uint8_t ocd2_delay;       /* 0x60 */
+    uint8_t occ2_delay;       /* 0x61 */
+    uint8_t scd_threshold;    /* 0x62 */
+    uint8_t scd_delay;        /* 0x63 */
+    uint8_t ov_high;          /* 0x70 */
+    uint8_t ov_low_delay;     /* 0x71 */
+    uint8_t uv_high;          /* 0x72 */
+    uint8_t uv_low_delay;     /* 0x73 */
 } AfeProfile;
+
+typedef enum {
+    AFE_SETUP_ERR_NONE,
+    AFE_SETUP_ERR_CONFIG,
+    AFE_SETUP_ERR_STARTUP,
+    AFE_SETUP_ERR_READ,
+    AFE_SETUP_ERR_WRITE_VERIFY,
+    AFE_SETUP_ERR_FET_ON,
+    AFE_SETUP_ERR_SCD_LATCH,
+    AFE_SETUP_ERR_PROFILE_MISMATCH,
+    AFE_SETUP_ERR_ZERO_TIMEOUT,
+    AFE_SETUP_ERR_ZERO_CURRENT,
+    AFE_SETUP_ERR_ZERO_SPREAD,
+    AFE_SETUP_ERR_ZERO_CONFIG
+} AfeSetupError;
+
+/* 仅调试诊断，不参与 MOS 仲裁，也不修改通信协议。0xFF 表示无具体地址。 */
+extern volatile uint8_t afe_error_reg;
+extern volatile AfeSetupError afe_error_reason;
 bool afe_read_profile(const Config *c,AfeProfile *out);
 void afe_begin(const Config *config,bool recalibrate);
 AfeResult afe_setup_step(uint32_t ms);

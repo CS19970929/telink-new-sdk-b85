@@ -1,6 +1,7 @@
 #include "tl_common.h"
 #include "drivers.h"
 #include "dvc_bus.h"
+#include "dvc_regs.h"
 
 enum { WRITE_ADDR = 0x40, READ_ADDR = 0x41, MAX_BURST = 16,
        AFE_ENABLE_SETTLE_US = 20000, SDA_WAKE_US = 1000, BUS_FREE_US = 5,
@@ -118,14 +119,14 @@ DvcStartupResult dvc_startup_off(DvcStartup *startup)
     }
 
     bool no_reply=false;
-    bool written=transfer(0x51,&off,0,1,&no_reply);
+    bool written=transfer(DVC_REG_FET_CTRL,&off,0,1,&no_reply);
     if (!written && no_reply && !startup->retrying) {
         wake_shutdown();
         startup->retrying=true;
         startup->wake_tick=clock_time();
-        written=transfer(0x51,&off,0,1,&no_reply);
+        written=transfer(DVC_REG_FET_CTRL,&off,0,1,&no_reply);
     }
-    if (written) return matches(0x51,off,0xff) ? DVC_STARTUP_OK : DVC_STARTUP_ERROR;
+    if (written) return matches(DVC_REG_FET_CTRL,off,DVC_MASK_ALL) ? DVC_STARTUP_OK : DVC_STARTUP_ERROR;
     /* 只等待启动寻址。数据或读回失败仍立即上报。 */
     if (!no_reply) return DVC_STARTUP_ERROR;
     startup->last_try_tick=clock_time();

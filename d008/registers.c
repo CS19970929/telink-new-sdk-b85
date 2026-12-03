@@ -1,4 +1,5 @@
 #include "registers.h"
+#include "dvc_regs.h"
 #include <string.h>
 #ifndef D008_BUILD_TAG
 #define D008_BUILD_TAG "dev"
@@ -42,18 +43,28 @@ static void hw_words(const Config *c,bool effective,uint16_t out[35])
         HW_LOAD_RELEASE_MS,0,0,0,0,0,0,0,0,0,HW_REQUIRED};
     memcpy(out,words,sizeof(words));
     if (!effective) return;
-    const uint8_t *i=device.hw_profile.current, *v=device.hw_profile.voltage;
-    out[2]=((uint16_t)v[0]<<4)+(v[1]>>4)+500;
-    out[3]=decode_voltage_delay(v[1]&15u);
-    out[6]=((uint16_t)v[2]<<4)+(v[3]>>4);
-    out[7]=decode_voltage_delay(v[3]&15u);
-    out[10]=i[0]*10u; out[11]=(i[2]+1u)*8u;
-    out[12]=((i[5]&63u)+1u)*160u; out[13]=(i[7]+1u)*4u;
-    out[16]=i[1]*10u; out[17]=(i[3]+1u)*8u;
-    out[18]=((i[6]&63u)+1u)*160u; out[19]=(i[8]+1u)*4u;
-    out[22]=(i[9]&63u)*400u; out[23]=i[10]*781u/100u;
-    out[34]=(out[2]>500) | ((out[6]!=0)<<1) | ((i[0]!=0)<<2) |
-        ((i[5]&0x40)>>3) | ((i[1]!=0)<<4) | ((i[6]&0x40)>>1) | (i[9]&0x40);
+    const AfeProfile *profile = &device.hw_profile;
+    out[2] = ((uint16_t)profile->ov_high << 4) + (profile->ov_low_delay >> 4) + 500u;
+    out[3] = decode_voltage_delay(profile->ov_low_delay & 0x0Fu);
+    out[6] = ((uint16_t)profile->uv_high << 4) + (profile->uv_low_delay >> 4);
+    out[7] = decode_voltage_delay(profile->uv_low_delay & 0x0Fu);
+
+    out[10] = profile->ocd1_threshold * 10u;
+    out[11] = (profile->ocd1_delay + 1u) * 8u;
+    out[12] = ((profile->ocd2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u) * 160u;
+    out[13] = (profile->ocd2_delay + 1u) * 4u;
+    out[16] = profile->occ1_threshold * 10u;
+    out[17] = (profile->occ1_delay + 1u) * 8u;
+    out[18] = ((profile->occ2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u) * 160u;
+    out[19] = (profile->occ2_delay + 1u) * 4u;
+    out[22] = (profile->scd_threshold & DVC_FAST_THRESHOLD_MASK) * 400u;
+    out[23] = profile->scd_delay * 781u / 100u;
+    out[34] = (out[2] > 500) | ((out[6] != 0) << 1) |
+        ((profile->ocd1_threshold != 0) << 2) |
+        ((profile->ocd2_threshold & DVC_FAST_ENABLE) >> 3) |
+        ((profile->occ1_threshold != 0) << 4) |
+        ((profile->occ2_threshold & DVC_FAST_ENABLE) >> 1) |
+        (profile->scd_threshold & DVC_FAST_ENABLE);
 }
 
 static unsigned write_status(WriteResult result)

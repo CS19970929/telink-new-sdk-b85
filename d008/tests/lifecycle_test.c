@@ -273,7 +273,7 @@ static void protection_test(void)
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && !memcmp(response+3,write_hw+7,70));
     read_hw[3]=0x40;
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[4+2*11]==104);
-    assert(device.hw_profile.current[2]==12);
+    assert(device.hw_profile.ocd1_delay==12);
 
     write_hw[7+2*34+1]&=(uint8_t)~0x40u;
     assert(exchange(&session,write_hw,sizeof(write_hw),response)==5 && response[2]==3);

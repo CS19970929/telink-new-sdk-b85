@@ -1,18 +1,61 @@
 #include "afe.h"
 #include "dvc_bus.h"
+#include "dvc_regs.h"
 #include <string.h>
 
-enum { CC2_DONE=0x10, VADC_DONE=0x40, ADC_DONE=CC2_DONE|VADC_DONE, STATUS_PD=0x80,
-       WDT_REG=0x77, WDT_CONFIG=0xc4, WDT_MASK=0xe7,
-       PUMP_REG=0x6d, PUMP_CONFIG=0x28, PUMP_MASK=0x3f, MEASURE_MASKED_CELLS=0x02,
-       CELL_MIN_MV=500, CELL_MAX_MV=4800, PACK_MIN_MV=8000, PACK_MAX_MV=120000,
-       FET_FEEDBACK_MASK=0x0f, ALARM_SCD=0x01,
-       SCD_REG=0x62, SCD_DELAY_REG=0x63, SCD_ENABLE=0x40,
-       SCD_THRESHOLD_MASK=0x3f, SCD_WRITABLE=SCD_ENABLE|SCD_THRESHOLD_MASK };
+enum {
+    ADC_DONE = DVC_STATUS_CC2_DONE | DVC_STATUS_VADC_DONE,
+    CELL_MIN_MV = 500, CELL_MAX_MV = 4800,
+    PACK_MIN_MV = 8000, PACK_MAX_MV = 120000
+};
+
+/* 顺序与旧配置表一致，每次主循环最多推进一个步骤。
+ * 启动确认和正式短路配置完成前，不允许设备提交初始 CONFIG。 */
+typedef enum {
+    AFE_INIT_WAKE,
+    AFE_INIT_SCD_DELAY,
+    AFE_INIT_SCD_THRESHOLD,
+    AFE_INIT_BALANCE_H,
+    AFE_INIT_BALANCE_M,
+    AFE_INIT_BALANCE_L,
+    AFE_INIT_WATCHDOG,
+    AFE_INIT_DSG_MASK,
+    AFE_INIT_CHG_MASK,
+    AFE_INIT_DIODE,
+    AFE_INIT_GP123,
+    AFE_INIT_GP456,
+    AFE_INIT_CADC,
+    AFE_INIT_CELL_MASK_H,
+    AFE_INIT_CELL_MASK_M,
+    AFE_INIT_CELL_MASK_L,
+    AFE_INIT_PUMP,
+    AFE_INIT_VADC,
+    AFE_INIT_OV_H,
+    AFE_INIT_OV_L_DELAY,
+    AFE_INIT_UV_H,
+    AFE_INIT_UV_L_DELAY,
+    AFE_INIT_OCD1_T,
+    AFE_INIT_OCC1_T,
+    AFE_INIT_OCD1_D,
+    AFE_INIT_OCC1_D,
+    AFE_INIT_OCD2_T,
+    AFE_INIT_OCC2_T,
+    AFE_INIT_OCD2_D,
+    AFE_INIT_OCC2_D,
+    AFE_INIT_FINISH
+} AfeInitStep;
 
 static const Config *setup;
+static AfeInitStep init_step;
+static AfeProfile setup_profile;
+static uint32_t setup_cell_mask;
+static uint8_t setup_pump;
 static DvcStartup startup;
-static uint8_t setup_index, seen, progress, drive_cache;
+
+volatile uint8_t afe_error_reg = 0xFF;
+volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
+
+static uint8_t seen, progress, drive_cache;
 static bool outputs_known, activity_started;
 static uint32_t activity_ms, balance_cache, balance_ms;
 static uint16_t rpu;
@@ -54,27 +97,102 @@ static uint8_t voltage_delay(uint16_t ms)
     return ms < 1000 ? (ms-200)/100 : 7+ms/1000;
 }
 
-static AfeProfile protection_encode(const Config *c)
+/* 写入失败或读回不符共用一个诊断码：dvc_set 已负责两者的核验。 */
+static bool record_error(uint8_t reg, AfeSetupError reason)
 {
-    uint16_t ov=c->hw_ov_mv-500, uv=c->hw_uv_mv;
-    return (AfeProfile) {
-        {c->hw_d1_a10/10,c->hw_c1_a10/10,c->hw_d1_ms/8-1,c->hw_c1_ms/8-1,0,
-         0x40 | (c->hw_d2_a10/160-1),0x40 | (c->hw_c2_a10/160-1),
-         c->hw_d2_ms/4-1,c->hw_c2_ms/4-1,SCD_ENABLE | (c->hw_sc_a10/400),c->hw_sc_us*100u/781u},
-        {ov>>4,(ov<<4)|voltage_delay(c->hw_ov_ms),uv>>4,(uv<<4)|voltage_delay(c->hw_uv_ms)}
-    };
+    afe_error_reg = reg;
+    afe_error_reason = reason;
+    return false;
 }
 
-bool afe_read_profile(const Config *c,AfeProfile *out)
+static AfeResult setup_error(uint8_t reg, AfeSetupError reason)
 {
-    AfeProfile actual, expected=protection_encode(c);
-    if (!dvc_read(0x59,actual.current,sizeof(actual.current)) ||
-        !dvc_read(0x70,actual.voltage,sizeof(actual.voltage))) return false;
-    const uint8_t masks[]={255,255,255,255,0,0x7f,0x7f,255,255,0x7f,255};
-    for (unsigned i=0;i<sizeof(masks);++i)
-        if ((actual.current[i]^expected.current[i])&masks[i]) return false;
-    if (memcmp(actual.voltage,expected.voltage,sizeof(actual.voltage))) return false;
-    *out=actual;
+    record_error(reg, reason);
+    return AFE_ERROR;
+}
+
+static AfeProfile protection_encode(const Config *config)
+{
+    AfeProfile profile;
+    uint16_t ov_code = config->hw_ov_mv - 500u;
+    uint16_t uv_code = config->hw_uv_mv;
+
+    /* 一级过流：0.25 mV/档；当前 250 uOhm 分流器对应 1 A/档。 */
+    profile.ocd1_threshold = config->hw_d1_a10 / 10u;
+    profile.occ1_threshold = config->hw_c1_a10 / 10u;
+    profile.ocd1_delay = config->hw_d1_ms / 8u - 1u;
+    profile.occ1_delay = config->hw_c1_ms / 8u - 1u;
+
+    /* 二级过流：4 mV/档，阈值码从零开始，bit6 为使能。 */
+    profile.ocd2_threshold = DVC_FAST_ENABLE | (config->hw_d2_a10 / 160u - 1u);
+    profile.occ2_threshold = DVC_FAST_ENABLE | (config->hw_c2_a10 / 160u - 1u);
+    profile.ocd2_delay = config->hw_d2_ms / 4u - 1u;
+    profile.occ2_delay = config->hw_c2_ms / 4u - 1u;
+
+    /* 短路：10 mV/档，延时 7.81 us/档。 */
+    profile.scd_threshold = DVC_FAST_ENABLE | (config->hw_sc_a10 / 400u);
+    profile.scd_delay = config->hw_sc_us * 100u / 781u;
+
+    /* 电压阈值 12 位；第二个寄存器低四位为延时。 */
+    profile.ov_high = ov_code >> 4;
+    profile.ov_low_delay = ((ov_code & 0x0Fu) << 4) | voltage_delay(config->hw_ov_ms);
+    profile.uv_high = uv_code >> 4;
+    profile.uv_low_delay = ((uv_code & 0x0Fu) << 4) | voltage_delay(config->hw_uv_ms);
+    return profile;
+}
+
+static bool verify_profile_reg(uint8_t reg, uint8_t actual, uint8_t expected, uint8_t mask)
+{
+    if ((actual ^ expected) & mask)
+        return record_error(reg, AFE_SETUP_ERR_PROFILE_MISMATCH);
+    return true;
+}
+
+bool afe_read_profile(const Config *config, AfeProfile *out)
+{
+    AfeProfile actual;
+    AfeProfile expected = protection_encode(config);
+    uint8_t current[DVC_REG_SCD_D - DVC_REG_OCD1_T + 1];
+    uint8_t voltage[DVC_REG_UV_L_DELAY - DVC_REG_OV_H + 1];
+
+    /* 保留两次连续读；0x5D 无业务字段，不参与核对。 */
+    if (!dvc_read(DVC_REG_OCD1_T, current, sizeof(current)))
+        return record_error(DVC_REG_OCD1_T, AFE_SETUP_ERR_READ);
+    if (!dvc_read(DVC_REG_OV_H, voltage, sizeof(voltage)))
+        return record_error(DVC_REG_OV_H, AFE_SETUP_ERR_READ);
+
+    actual.ocd1_threshold = current[DVC_REG_OCD1_T - DVC_REG_OCD1_T];
+    actual.occ1_threshold = current[DVC_REG_OCC1_T - DVC_REG_OCD1_T];
+    actual.ocd1_delay = current[DVC_REG_OCD1_D - DVC_REG_OCD1_T];
+    actual.occ1_delay = current[DVC_REG_OCC1_D - DVC_REG_OCD1_T];
+    actual.ocd2_threshold = current[DVC_REG_OCD2_T - DVC_REG_OCD1_T];
+    actual.occ2_threshold = current[DVC_REG_OCC2_T - DVC_REG_OCD1_T];
+    actual.ocd2_delay = current[DVC_REG_OCD2_D - DVC_REG_OCD1_T];
+    actual.occ2_delay = current[DVC_REG_OCC2_D - DVC_REG_OCD1_T];
+    actual.scd_threshold = current[DVC_REG_SCD_T - DVC_REG_OCD1_T];
+    actual.scd_delay = current[DVC_REG_SCD_D - DVC_REG_OCD1_T];
+    actual.ov_high = voltage[DVC_REG_OV_H - DVC_REG_OV_H];
+    actual.ov_low_delay = voltage[DVC_REG_OV_L_DELAY - DVC_REG_OV_H];
+    actual.uv_high = voltage[DVC_REG_UV_H - DVC_REG_OV_H];
+    actual.uv_low_delay = voltage[DVC_REG_UV_L_DELAY - DVC_REG_OV_H];
+
+    if (!verify_profile_reg(DVC_REG_OCD1_T, actual.ocd1_threshold, expected.ocd1_threshold, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OCC1_T, actual.occ1_threshold, expected.occ1_threshold, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OCD1_D, actual.ocd1_delay, expected.ocd1_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OCC1_D, actual.occ1_delay, expected.occ1_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OCD2_T, actual.ocd2_threshold, expected.ocd2_threshold, DVC_FAST_WRITABLE) ||
+        !verify_profile_reg(DVC_REG_OCC2_T, actual.occ2_threshold, expected.occ2_threshold, DVC_FAST_WRITABLE) ||
+        !verify_profile_reg(DVC_REG_OCD2_D, actual.ocd2_delay, expected.ocd2_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OCC2_D, actual.occ2_delay, expected.occ2_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_SCD_T, actual.scd_threshold, expected.scd_threshold, DVC_FAST_WRITABLE) ||
+        !verify_profile_reg(DVC_REG_SCD_D, actual.scd_delay, expected.scd_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OV_H, actual.ov_high, expected.ov_high, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_OV_L_DELAY, actual.ov_low_delay, expected.ov_low_delay, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_UV_H, actual.uv_high, expected.uv_high, DVC_MASK_ALL) ||
+        !verify_profile_reg(DVC_REG_UV_L_DELAY, actual.uv_low_delay, expected.uv_low_delay, DVC_MASK_ALL))
+        return false;
+
+    *out = actual;
     return true;
 }
 
@@ -95,138 +213,315 @@ static AfeResult calibrate_zero(const Config *c,uint32_t ms)
 {
     uint8_t data[7], ctrl, status;
     if (zero_stage==ZERO_IDLE) {
-        if (!dvc_read(0x06,data,1) || (data[0]&FET_FEEDBACK_MASK) || !dvc_read(0x01,&status,1)) return AFE_ERROR;
+        if (!dvc_read(DVC_REG_FET_STATUS, data, 1))
+            return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
+        if (data[0] & DVC_FET_ALL_FEEDBACK)
+            return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+        if (!dvc_read(DVC_REG_STATUS, &status, 1))
+            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
         /* 0x01.PD 检测到充电器时跳过手动校零，常规采样仍须取得新转换。 */
-        if (status&STATUS_PD) return AFE_OK;
+        if (status&DVC_STATUS_CHARGER) return AFE_OK;
         zero_started_ms=zero_poll_ms=ms;
         zero_stage=ZERO_BEFORE;
         return AFE_WAIT;
     }
-    if (ms-zero_started_ms>=ZERO_TIMEOUT_MS) return AFE_ERROR;
+    if (ms-zero_started_ms>=ZERO_TIMEOUT_MS)
+        return setup_error(zero_stage==ZERO_CAMZ ? DVC_REG_CADC_CTRL : DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_TIMEOUT);
     if (ms-zero_poll_ms<ZERO_POLL_MS) return AFE_WAIT;
     zero_poll_ms=ms;
     if (zero_stage==ZERO_CAMZ) {
-        if (!dvc_read(0x55,&ctrl,1)) return AFE_ERROR;
-        if (ctrl&1u) return AFE_WAIT;
-        if (!dvc_read(0x01,&status,1)) return AFE_ERROR;
+        if (!dvc_read(DVC_REG_CADC_CTRL, &ctrl, 1))
+            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
+        if (ctrl & DVC_CADC_MANUAL_ZERO) return AFE_WAIT;
+        if (!dvc_read(DVC_REG_STATUS, &status, 1))
+            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
         /* CAMZ 已完成并清除旧标志，两帧新 CC2 从这里单独计时。 */
         zero_started_ms=ms;
         zero_stage=ZERO_FIRST;
         return AFE_WAIT;
     }
-    if (!dvc_read(0,data,sizeof(data)) || (data[6]&FET_FEEDBACK_MASK)) return AFE_ERROR;
-    if (zero_stage==ZERO_BEFORE && (data[1]&STATUS_PD)) return AFE_OK;
-    if (!(data[1]&CC2_DONE)) return AFE_WAIT;
+    if (!dvc_read(DVC_REG_ALARM, data, sizeof(data)))
+        return setup_error(DVC_REG_ALARM, AFE_SETUP_ERR_READ);
+    if (data[6] & DVC_FET_ALL_FEEDBACK)
+        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+    if (zero_stage==ZERO_BEFORE && (data[1]&DVC_STATUS_CHARGER)) return AFE_OK;
+    if (!(data[1]&DVC_STATUS_CC2_DONE)) return AFE_WAIT;
     int32_t ma=calibrated_current(c,raw_current(data));
-    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA) return AFE_ERROR;
+    if (ma < -ZERO_MAX_MA || ma > ZERO_MAX_MA)
+        return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_CURRENT);
     if (zero_stage==ZERO_BEFORE) {
         /* 双 MOS 关闭且新 CC2 无明显电流，才允许芯片执行一次 CAMZ。 */
-        if (!dvc_read(0x55,&ctrl,1) || (ctrl&0x88)!=0x88) return AFE_ERROR;
-        if (ctrl&1u) return AFE_WAIT;
-        ctrl|=1u;
-        if (!dvc_write(0x55,&ctrl,1)) return AFE_ERROR;
+        if (!dvc_read(DVC_REG_CADC_CTRL, &ctrl, 1))
+            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_READ);
+        if ((ctrl & DVC_CADC_CONFIG) != DVC_CADC_CONFIG)
+            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_ZERO_CONFIG);
+        if (ctrl & DVC_CADC_MANUAL_ZERO) return AFE_WAIT;
+        ctrl |= DVC_CADC_MANUAL_ZERO;
+        if (!dvc_write(DVC_REG_CADC_CTRL, &ctrl, 1))
+            return setup_error(DVC_REG_CADC_CTRL, AFE_SETUP_ERR_WRITE_VERIFY);
         zero_stage=ZERO_CAMZ;
     } else if (zero_stage==ZERO_FIRST) {
         zero_first_ma=ma;
         zero_stage=ZERO_SECOND;
     } else {
-        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA) return AFE_ERROR;
+        if (ma-zero_first_ma < -ZERO_SPREAD_MA || ma-zero_first_ma > ZERO_SPREAD_MA)
+            return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_ZERO_SPREAD);
         return AFE_OK;
     }
     return AFE_WAIT;
 }
 #endif
 
-void afe_begin(const Config *config,bool recalibrate)
+void afe_begin(const Config *config, bool recalibrate)
 {
-    setup = config; setup_index = 0; seen = progress = 0;
+    /* 参数只在本轮初始化开始时校验并编码一次。 */
+    setup = NULL;
+    if (config && config_valid(config)) {
+        setup = config;
+        setup_profile = protection_encode(config);
+        setup_cell_mask = 0xFFFFFFu & ~((1u << config->cells) - 1u);
+        setup_pump = DVC_PUMP_10V;
+        if (config->cells < 24)
+            setup_pump |= DVC_PUMP_MEASURE_MASKED;
+    }
+
+    init_step = AFE_INIT_WAKE;
     startup = (DvcStartup){0};
-    activity_started = outputs_known = false;
+    seen = progress = 0;
+    activity_started = false;
+    outputs_known = false;
 #if D008_ENABLE_ZERO_CALIBRATION
-    zero_stage=ZERO_IDLE;
-    if (recalibrate) zero_checked=false;
+    zero_stage = ZERO_IDLE;
+    if (recalibrate)
+        zero_checked = false;
 #else
     (void)recalibrate;
 #endif
 }
 
+/* 普通配置写入：掩码外保留原值，写入后由 dvc_set 读回核对。 */
+static bool setup_write_reg(uint8_t reg, uint8_t value, uint8_t mask)
+{
+    if (mask != DVC_MASK_ALL) {
+        uint8_t old;
+        if (!dvc_read(reg, &old, 1))
+            return record_error(reg, AFE_SETUP_ERR_READ);
+        value = (old & (uint8_t)~mask) | (value & mask);
+    }
+
+    if (!dvc_set(reg, value, mask))
+        return record_error(reg, AFE_SETUP_ERR_WRITE_VERIFY);
+    return true;
+}
+
+/* 仅处理复位默认短路档，不清除已配置的真实短路锁存。 */
 static bool prepare_startup_scd(void)
 {
     uint8_t scd, alarm;
-    if (!dvc_read(SCD_REG,&scd,1)) return false;
-    /* SCDT=0 只见于复位默认或未完成的启动配置；有效运行档保留原锁存。 */
-    if (scd&SCD_THRESHOLD_MASK) return true;
-    if ((scd&SCD_ENABLE) && !dvc_set(SCD_REG,scd&~SCD_ENABLE,SCD_WRITABLE)) return false;
-    /* 已确认四路输出关闭。DVC 关闭 SCDE 时解除 SCD，其它 ALARM 位保持。 */
-    return dvc_read(0,&alarm,1) && !(alarm&ALARM_SCD);
+    if (!dvc_read(DVC_REG_SCD_T, &scd, 1))
+        return record_error(DVC_REG_SCD_T, AFE_SETUP_ERR_READ);
+
+    if (scd & DVC_FAST_THRESHOLD_MASK)
+        return true;
+
+    /* 四路输出已确认关闭。保留原非受控位，撤销默认 SCDE。 */
+    if ((scd & DVC_FAST_ENABLE) &&
+        !dvc_set(DVC_REG_SCD_T, scd & (uint8_t)~DVC_FAST_ENABLE, DVC_FAST_WRITABLE))
+        return record_error(DVC_REG_SCD_T, AFE_SETUP_ERR_WRITE_VERIFY);
+
+    if (!dvc_read(DVC_REG_ALARM, &alarm, 1))
+        return record_error(DVC_REG_ALARM, AFE_SETUP_ERR_READ);
+    if (alarm & DVC_ALARM_SCD)
+        return record_error(DVC_REG_ALARM, AFE_SETUP_ERR_SCD_LATCH);
+    return true;
 }
 
-/* 启动先确认输出和默认保护。后续每次配置一个地址，让主循环服务 BLE。 */
-AfeResult afe_setup_step(uint32_t ms)
+static AfeResult setup_wake(void)
 {
-    if (!setup || !config_valid(setup)) return AFE_ERROR;
-    const Config *c = setup;
-    uint32_t absent = 0xffffffu & ~((1u << c->cells)-1u);
-    AfeProfile hw=protection_encode(c);
-    const uint8_t *i=hw.current, *v=hw.voltage;
-    struct Setting { uint8_t reg, value, writable; };
-    const struct Setting settings[] = {
-        {0x51,0,0xff},
-        /* 先核验正式延时，再启用正式短路档。 */
-        {SCD_DELAY_REG,i[10],0xff}, {SCD_REG,i[9],SCD_WRITABLE},
-        {0x67,0,0xff}, {0x68,0,0xff}, {0x69,0,0xff},
-        {WDT_REG,WDT_CONFIG,WDT_MASK}, /* 4 s 看门狗，保留 V3P3 供电。 */
-        {0x53,0x50,0xff}, {0x54,0x78,0xff}, {0x66,2,0xff},
-        {0x74,0x09,0xff}, /* GP1 高阻，GP2/3 为 NTC。 */
-        {0x75,0x7f,0xff}, {0x55,0x88,0x8d},
-        {0x6a,absent >> 16,0xff}, {0x6b,absent >> 8,0xff}, {0x6c,absent,0xff},
-        /* CMM 只开启已屏蔽串位的测量，CM 仍控制这些串位的硬件保护。 */
-        {PUMP_REG,PUMP_CONFIG|(c->cells<24?MEASURE_MASKED_CELLS:0),PUMP_MASK}, {0x6e,0xc1,0xf3},
-        {0x70,v[0],0xff}, {0x71,v[1],0xff}, {0x72,v[2],0xff}, {0x73,v[3],0xff},
-        {0x59,i[0],0xff}, {0x5a,i[1],0xff}, {0x5b,i[2],0xff}, {0x5c,i[3],0xff},
-        {0x5e,i[5],0x7f}, {0x5f,i[6],0x7f}, {0x60,i[7],0xff}, {0x61,i[8],0xff}
-    };
-    if (setup_index < sizeof(settings)/sizeof(settings[0])) {
-        const struct Setting *s = &settings[setup_index];
-        uint8_t value = s->value, old;
-        if (s->writable != 0xff) {
-            if (!dvc_read(s->reg, &old, 1)) return AFE_ERROR;
-            value |= old & (uint8_t)~s->writable;
-        }
-        if (s->reg==0x51) {
-            uint8_t fet;
-            DvcStartupResult result=dvc_startup_off(&startup);
-            if (result==DVC_STARTUP_WAIT) return AFE_WAIT;
-            if (result!=DVC_STARTUP_OK || !dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) ||
-                !prepare_startup_scd()) return AFE_ERROR;
-        } else if (!dvc_set(s->reg,value,s->writable)) return AFE_ERROR;
-        ++setup_index;
+    uint8_t fet;
+    DvcStartupResult result = dvc_startup_off(&startup);
+    if (result == DVC_STARTUP_WAIT)
         return AFE_WAIT;
-    }
+    if (result != DVC_STARTUP_OK)
+        return setup_error(DVC_REG_FET_CTRL, AFE_SETUP_ERR_STARTUP);
+    if (!dvc_read(DVC_REG_FET_STATUS, &fet, 1))
+        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
+    if (fet & DVC_FET_ALL_FEEDBACK)
+        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+    if (!prepare_startup_scd())
+        return AFE_ERROR;
+
+    init_step = AFE_INIT_SCD_DELAY;
+    return AFE_WAIT;
+}
+
+static AfeResult setup_finish(uint32_t ms)
+{
 #if D008_ENABLE_ZERO_CALIBRATION
     if (!zero_checked) {
-        AfeResult result=calibrate_zero(c,ms);
-        if (result!=AFE_OK) return result;
+        AfeResult result = calibrate_zero(setup, ms);
+        if (result != AFE_OK)
+            return result;
     }
 #else
     (void)ms;
 #endif
     uint8_t fet, trim, status;
-    if (!dvc_read(0x06,&fet,1) || (fet&FET_FEEDBACK_MASK) || !dvc_read(0x7e,&trim,1) ||
-        !dvc_read(0x01,&status,1)) return AFE_ERROR;
-    rpu = 6800u + trim*25u;
+
+    if (!dvc_read(DVC_REG_FET_STATUS, &fet, 1))
+        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_READ);
+    if (fet & DVC_FET_ALL_FEEDBACK)
+        return setup_error(DVC_REG_FET_STATUS, AFE_SETUP_ERR_FET_ON);
+    if (!dvc_read(DVC_REG_FRT, &trim, 1))
+        return setup_error(DVC_REG_FRT, AFE_SETUP_ERR_READ);
+    if (!dvc_read(DVC_REG_STATUS, &status, 1))
+        return setup_error(DVC_REG_STATUS, AFE_SETUP_ERR_READ);
+
+    /* 内置 NTC 上拉电阻修调；读取 STATUS 清除旧 ADC 完成标志。 */
+    rpu = 6800u + trim * 25u;
 #if D008_ENABLE_ZERO_CALIBRATION
-    zero_checked=true;
+    zero_checked = true;
 #endif
-    /* 新读的完成标志已清。等新 CADC/VADC 活动后再交付。 */
-    drive_cache = 0; balance_cache = 0; outputs_known = true;
+    drive_cache = 0;
+    balance_cache = 0;
+    outputs_known = true;
+    afe_error_reg = 0xFF;
+    afe_error_reason = AFE_SETUP_ERR_NONE;
     return AFE_OK;
+}
+
+/* 分步配置，主循环继续服务 BLE。每一项均与手册地址对应。 */
+AfeResult afe_setup_step(uint32_t ms)
+{
+    bool ok;
+    if (!setup)
+        return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
+
+    switch (init_step) {
+    case AFE_INIT_WAKE:
+        return setup_wake();
+
+    /* 1. 必须先核验正式短路延时，再配置使能及阈值。 */
+    case AFE_INIT_SCD_DELAY:
+        ok = setup_write_reg(DVC_REG_SCD_D, setup_profile.scd_delay, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_SCD_THRESHOLD:
+        ok = setup_write_reg(DVC_REG_SCD_T, setup_profile.scd_threshold, DVC_FAST_WRITABLE);
+        break;
+
+    /* 2. 关闭 24 路均衡。 */
+    case AFE_INIT_BALANCE_H:
+        ok = setup_write_reg(DVC_REG_BALANCE_H, 0, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_BALANCE_M:
+        ok = setup_write_reg(DVC_REG_BALANCE_M, 0, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_BALANCE_L:
+        ok = setup_write_reg(DVC_REG_BALANCE_L, 0, DVC_MASK_ALL);
+        break;
+
+    /* 3. 看门狗及 MOS 屏蔽、体二极管续流（BDPT=80 uV）。 */
+    case AFE_INIT_WATCHDOG:
+        ok = setup_write_reg(DVC_REG_WATCHDOG, DVC_WDT_CONFIG, DVC_WDT_WRITABLE);
+        break;
+    case AFE_INIT_DSG_MASK:
+        ok = setup_write_reg(DVC_REG_DSG_MASK, DVC_DSG_MASK_CONFIG, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_CHG_MASK:
+        ok = setup_write_reg(DVC_REG_CHG_MASK, DVC_CHG_MASK_CONFIG, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_DIODE:
+        ok = setup_write_reg(DVC_REG_DIODE_CTRL, DVC_DIODE_CONFIG, DVC_MASK_ALL);
+        break;
+
+    /* 4. GP1 高阻，GP2/3/4 NTC，GP5/6 低边 CHG/DSG；开启 CADC。 */
+    case AFE_INIT_GP123:
+        ok = setup_write_reg(DVC_REG_GP123, DVC_GP123_CONFIG, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_GP456:
+        ok = setup_write_reg(DVC_REG_GP456, DVC_GP456_CONFIG, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_CADC:
+        ok = setup_write_reg(DVC_REG_CADC_CTRL, DVC_CADC_CONFIG, DVC_CADC_WRITABLE);
+        break;
+
+    /* 5. 串数屏蔽：0x6C 低四位为辅助测量屏蔽，4S 以上保持为零。 */
+    case AFE_INIT_CELL_MASK_H:
+        ok = setup_write_reg(DVC_REG_CELL_MASK_H, setup_cell_mask >> 16, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_CELL_MASK_M:
+        ok = setup_write_reg(DVC_REG_CELL_MASK_M, setup_cell_mask >> 8, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_CELL_MASK_L:
+        ok = setup_write_reg(DVC_REG_CELL_MASK_L, setup_cell_mask, DVC_MASK_ALL);
+        break;
+
+    /* 6. 电荷泵 10 V；关闭主动断线检测；VADC 每个 CC2 周期同步转换。 */
+    case AFE_INIT_PUMP:
+        ok = setup_write_reg(DVC_REG_PUMP_CTRL, setup_pump, DVC_PUMP_WRITABLE);
+        break;
+    case AFE_INIT_VADC:
+        ok = setup_write_reg(DVC_REG_VADC_CTRL, DVC_VADC_CONFIG, DVC_VADC_WRITABLE);
+        break;
+
+    /* 7. 单体过压、欠压硬件保护。 */
+    case AFE_INIT_OV_H:
+        ok = setup_write_reg(DVC_REG_OV_H, setup_profile.ov_high, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OV_L_DELAY:
+        ok = setup_write_reg(DVC_REG_OV_L_DELAY, setup_profile.ov_low_delay, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_UV_H:
+        ok = setup_write_reg(DVC_REG_UV_H, setup_profile.uv_high, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_UV_L_DELAY:
+        ok = setup_write_reg(DVC_REG_UV_L_DELAY, setup_profile.uv_low_delay, DVC_MASK_ALL);
+        break;
+
+    /* 8. 两级充、放电硬件过流保护。 */
+    case AFE_INIT_OCD1_T:
+        ok = setup_write_reg(DVC_REG_OCD1_T, setup_profile.ocd1_threshold, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OCC1_T:
+        ok = setup_write_reg(DVC_REG_OCC1_T, setup_profile.occ1_threshold, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OCD1_D:
+        ok = setup_write_reg(DVC_REG_OCD1_D, setup_profile.ocd1_delay, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OCC1_D:
+        ok = setup_write_reg(DVC_REG_OCC1_D, setup_profile.occ1_delay, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OCD2_T:
+        ok = setup_write_reg(DVC_REG_OCD2_T, setup_profile.ocd2_threshold, DVC_FAST_WRITABLE);
+        break;
+    case AFE_INIT_OCC2_T:
+        ok = setup_write_reg(DVC_REG_OCC2_T, setup_profile.occ2_threshold, DVC_FAST_WRITABLE);
+        break;
+    case AFE_INIT_OCD2_D:
+        ok = setup_write_reg(DVC_REG_OCD2_D, setup_profile.ocd2_delay, DVC_MASK_ALL);
+        break;
+    case AFE_INIT_OCC2_D:
+        ok = setup_write_reg(DVC_REG_OCC2_D, setup_profile.occ2_delay, DVC_MASK_ALL);
+        break;
+
+    case AFE_INIT_FINISH:
+        return setup_finish(ms);
+
+    default:
+        return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
+    }
+
+    if (!ok)
+        return AFE_ERROR;
+
+    ++init_step;
+    return AFE_WAIT;
 }
 
 bool afe_setup_safe(void)
 {
-    /* 输出已核验关闭，0x63 / 0x62 已写入并读回正式短路参数。 */
-    return setup_index>=3;
+    /* 输出已核验关闭，正式短路延时和阈值已写入并读回。 */
+    return setup && init_step >= AFE_INIT_BALANCE_H;
 }
 
 AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
@@ -235,9 +530,9 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     Sample next = {0};
     uint8_t watchdog;
     /* IWT 复位后回到关闭档。此时不得沿用驱动或保护已配置的缓存。 */
-    if (!dvc_read(WDT_REG,&watchdog,1)) return AFE_ERROR;
-    if ((watchdog&WDT_MASK)!=WDT_CONFIG) return AFE_UNSAFE;
-    if (!dvc_read(0,header,sizeof(header))) return AFE_ERROR;
+    if (!dvc_read(DVC_REG_WATCHDOG,&watchdog,1)) return AFE_ERROR;
+    if ((watchdog&DVC_WDT_WRITABLE)!=DVC_WDT_CONFIG) return AFE_UNSAFE;
+    if (!dvc_read(DVC_REG_ALARM,header,sizeof(header))) return AFE_ERROR;
     uint8_t flags = header[1] & ADC_DONE; /* 0x01 的 VADF 与 CC2F 读清 */
     seen |= flags; progress |= flags;
     if (!activity_started || progress == ADC_DONE) {
@@ -245,14 +540,14 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     }
     if (ms-activity_ms >= 1200u) return AFE_ERROR;
     if (seen != ADC_DONE) return AFE_WAIT;
-    if (!dvc_read(0x0f,therm,sizeof(therm))) return AFE_ERROR;
+    if (!dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm))) return AFE_ERROR;
     uint16_t ref=be16(therm);
     /* GP1 的两个字节仅随连续读包到达。 */
     for (unsigned i=0;i<NTC_COUNT;++i)
         if (!temperature(be16(therm+4+2*i),ref,&next.temp_x10[i])) return AFE_ERROR;
     next.alarms = header[0];
-    next.fet = header[6] & 3;
-    next.current_fresh = (flags & CC2_DONE) != 0;
+    next.fet = header[6] & DVC_FET_MAIN_FEEDBACK;
+    next.current_fresh = (flags & DVC_STATUS_CC2_DONE) != 0;
     next.raw_ma=raw_current(header);
     next.calibrated_ma=calibrated_current(c,next.raw_ma);
     next.ma=next.calibrated_ma;
@@ -260,7 +555,7 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     next.min_mv = UINT16_MAX;
     bool complete=true;
     for (unsigned start=0;start<24;start+=8) {
-        if (!dvc_read(0x1d+start*2,cells,sizeof(cells))) return AFE_ERROR;
+        if (!dvc_read(DVC_REG_CELL1+start*2,cells,sizeof(cells))) return AFE_ERROR;
         for (unsigned j=0;j<8;++j) {
             unsigned i = start+j;
             uint16_t mv = (be16(&cells[2*j])+5u)/10u;
@@ -285,13 +580,13 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
 
 bool afe_outputs(uint8_t drive, uint32_t balance, uint32_t ms)
 {
-    if ((!outputs_known || drive_cache != drive) && !dvc_set(0x51,drive,0xff)) {
+    if ((!outputs_known || drive_cache != drive) && !dvc_set(DVC_REG_FET_CTRL,drive,DVC_MASK_ALL)) {
         outputs_known = false; return false;
     }
     drive_cache = drive;
     if (!outputs_known || balance != balance_cache || (balance && ms-balance_ms >= 45000)) {
         uint8_t data[] = {balance >> 16,balance >> 8,balance}, check[3];
-        if (!dvc_write(0x67,data,3) || !dvc_read(0x67,check,3) || memcmp(data,check,3)) {
+        if (!dvc_write(DVC_REG_BALANCE_H,data,3) || !dvc_read(DVC_REG_BALANCE_H,check,3) || memcmp(data,check,3)) {
             outputs_known = false; return false;
         }
         balance_cache = balance; balance_ms = ms;
@@ -310,8 +605,8 @@ bool afe_disable_outputs(uint32_t ms)
 bool afe_read_fets(uint8_t *fet)
 {
     uint8_t value;
-    if (!dvc_read(0x06,&value,1)) return false;
-    *fet=value&3u;
+    if (!dvc_read(DVC_REG_FET_STATUS,&value,1)) return false;
+    *fet=value & DVC_FET_MAIN_FEEDBACK;
     return true;
 }
 
@@ -325,11 +620,11 @@ bool afe_ack(uint8_t flags, uint8_t *remaining)
 {
     /* W0C。未确认恢复的位写 1，避免误清其他故障。 */
     uint8_t keep = (uint8_t)~flags;
-    return dvc_write(0x00,&keep,1) && dvc_read(0x00,remaining,1);
+    return dvc_write(DVC_REG_ALARM,&keep,1) && dvc_read(DVC_REG_ALARM,remaining,1);
 }
 
 bool afe_shutdown(void)
 {
-    uint8_t cmd = 0x0f;
-    return dvc_write(0x01,&cmd,1);
+    uint8_t cmd = DVC_STATUS_SHUTDOWN;
+    return dvc_write(DVC_REG_STATUS,&cmd,1);
 }

@@ -10,7 +10,8 @@ static int32_t test_cc2;
 static uint32_t setup_ms;
 static unsigned camz_writes, status_reads;
 static bool camz_stuck;
-static uint8_t first_settings[4], sc_setting=0x40;
+static uint8_t first_settings[40], sc_setting=0x40;
+static uint8_t register_image[0x80];
 static unsigned settings_written, alarm_writes, scd_disables;
 static bool scd_stuck, scd_on_enable;
 static uint8_t failed_setting=0xff;
@@ -52,6 +53,8 @@ bool dvc_read(uint8_t reg, uint8_t *data, uint8_t length)
         }
     } else if (reg==0x7e && length==1) {
         data[0]=0x9c;
+    } else if (reg>=0x51 && (unsigned)reg+length<=sizeof(register_image)) {
+        memcpy(data,register_image+reg,length);
     } else if (reg>=0x1d && reg<=0x4c) {
         for (unsigned i=0;i<length;i+=2) {
             unsigned cell=(reg-0x1d+i)/2;
@@ -81,6 +84,8 @@ bool dvc_set(uint8_t reg, uint8_t value, uint8_t mask)
     ++settings_written;
     if (reg==0x51) assert(value==0 && mask==0xff);
     if (reg==failed_setting) return false;
+    assert(reg<sizeof(register_image));
+    register_image[reg]=value;
     if (reg==0x62) {
         assert(mask==0x7f);
         sc_setting=value;
@@ -195,11 +200,15 @@ int main(void)
     failed_block=0x06;
     afe_begin(&config,false);
     assert(setup_step()==AFE_ERROR && settings_written==1 && first_settings[0]==0x51);
+    assert(afe_error_reg==0x06 && afe_error_reason==AFE_SETUP_ERR_READ);
     failed_block=0xff;
     settings_written=0;
     alarm=SCD|COV;
     status=0x50;
     startup_waits=2;
+    cadc_ctrl=0x2c;
+    register_image[0x6e]=0xcd;
+    register_image[0x5f]=0x80;
     afe_begin(&config,false);
     assert(setup_step()==AFE_WAIT && settings_written==0);
     assert(setup_step()==AFE_WAIT && settings_written==0);
@@ -208,8 +217,32 @@ int main(void)
     assert(setup_step()==AFE_WAIT && afe_setup_safe());
     assert(complete_setup()==AFE_OK && camz_writes==D008_ENABLE_ZERO_CALIBRATION && gp123_mode==0x09 && measure_mode==0x2a);
     assert(config_valid(&config) && sc_setting==0x4f && alarm==COV);
-    const uint8_t wake_settings[]={0x51,0x62,0x63,0x62};
+    const uint8_t wake_settings[]={
+        0x51,0x62,0x63,0x62,0x67,0x68,0x69,0x77,0x53,0x54,0x66,
+        0x74,0x75,0x55,0x6a,0x6b,0x6c,0x6d,0x6e,0x70,0x71,0x72,
+        0x73,0x59,0x5a,0x5b,0x5c,0x5e,0x5f,0x60,0x61
+    };
+    assert(settings_written==sizeof(wake_settings));
     assert(!memcmp(first_settings,wake_settings,sizeof(wake_settings)) && alarm_writes==0);
+    assert(cadc_ctrl==0xa8 && register_image[0x6e]==0xcd && register_image[0x5f]==0xc4);
+    assert(register_image[0x53]==0x50 && register_image[0x54]==0x78 && register_image[0x66]==2);
+    assert(register_image[0x75]==0x7f && register_image[0x77]==0xc4);
+    assert(register_image[0x6a]==0xff && register_image[0x6b]==0 && register_image[0x6c]==0);
+    register_image[0x5d]=0xff; /* 保留地址不参与有效保护核对。 */
+    AfeProfile profile;
+    assert(afe_read_profile(&config,&profile));
+    assert(profile.ocd1_threshold==0x96 && profile.occ1_threshold==0x3c);
+    assert(profile.ocd1_delay==0x0b && profile.occ1_delay==0x0b);
+    assert(profile.ocd2_threshold==0x51 && profile.occ2_threshold==0xc4);
+    assert(profile.ocd2_delay==0x18 && profile.occ2_delay==0x18);
+    assert(profile.scd_threshold==0x4f && profile.scd_delay==0x20);
+    assert(profile.ov_high==0xcb && profile.ov_low_delay==0x28);
+    assert(profile.uv_high==0x9c && profile.uv_low_delay==0x48);
+    assert(afe_error_reason==AFE_SETUP_ERR_NONE && afe_error_reg==0xff);
+    register_image[0x71]^=1;
+    assert(!afe_read_profile(&config,&profile));
+    assert(afe_error_reg==0x71 && afe_error_reason==AFE_SETUP_ERR_PROFILE_MISMATCH);
+    register_image[0x71]^=1;
     assert(config.sw[PACK_OV].release==5600 && config.sw[PACK_UV].release==4800);
 
     for (uint8_t on=1;on<=8;on<<=1) {
@@ -241,6 +274,7 @@ int main(void)
     afe_begin(&config,false);
     assert(setup_step()==AFE_WAIT && alarm==0 && sc_setting==0);
     assert(setup_step()==AFE_ERROR && !afe_setup_safe() && sc_setting==0);
+    assert(afe_error_reg==0x63 && afe_error_reason==AFE_SETUP_ERR_WRITE_VERIFY);
     failed_setting=0xff;
 
     /* 正式短路保护重新使能后出现的新 SCD 仍须进入工作采样。 */
