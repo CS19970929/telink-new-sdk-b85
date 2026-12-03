@@ -1,4 +1,5 @@
 #include "product.h"
+#include "dvc_regs.h"
 #include "update_policy.h"
 #include <stddef.h>
 #include <string.h>
@@ -33,7 +34,7 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     c->hw_ov_release_ms = c->hw_uv_release_ms = 1000;
     c->hw_d1_a10 = 1500; c->hw_c1_a10 = 600;
     c->hw_d2_a10 = 3000; c->hw_c2_a10 = 800;
-    /* 铁锂沿用旧 D008 的 150 mV。分流电阻标称 250 µΩ。 */
+    /* 默认物理电流 600 A/200 A；250 uOhm 实装时对应 150 mV/50 mV。 */
     c->hw_sc_a10 = nmc ? 2000 : 6000;
     c->hw_d1_ms = c->hw_c1_ms = c->hw_d2_ms = c->hw_c2_ms = 100;
     c->hw_sc_us = 256;
@@ -86,9 +87,12 @@ bool config_valid(const Config *c)
         c->hw_ov_release_mv < c->hw_ov_mv && c->hw_uv_release_mv > c->hw_uv_mv &&
         c->hw_ov_release_ms && c->hw_uv_release_ms &&
         in_range(c->hw_ov_ms, 200, 8000) && in_range(c->hw_uv_ms, 200, 8000) &&
-        in_range(c->hw_d1_a10, 10, 2550) && in_range(c->hw_c1_a10, 10, 2550) &&
-        in_range(c->hw_d2_a10, 160, 10240) && in_range(c->hw_c2_a10, 160, 10240) &&
-        in_range(c->hw_sc_a10, 400, 25200) && in_range(c->hw_sc_us, 8, 1992) &&
+        dvc_threshold_valid(c->hw_d1_a10, DVC_OC1_STEP_UV, DVC_OC1_MAX_STEPS, SHUNT_UOHM) &&
+        dvc_threshold_valid(c->hw_c1_a10, DVC_OC1_STEP_UV, DVC_OC1_MAX_STEPS, SHUNT_UOHM) &&
+        dvc_threshold_valid(c->hw_d2_a10, DVC_OC2_STEP_UV, DVC_OC2_MAX_STEPS, SHUNT_UOHM) &&
+        dvc_threshold_valid(c->hw_c2_a10, DVC_OC2_STEP_UV, DVC_OC2_MAX_STEPS, SHUNT_UOHM) &&
+        dvc_threshold_valid(c->hw_sc_a10, DVC_SCD_STEP_UV, DVC_SCD_MAX_STEPS, SHUNT_UOHM) &&
+        in_range(c->hw_sc_us, 8, 1992) &&
         in_range(c->hw_d1_ms, 8, 2048) && in_range(c->hw_c1_ms, 8, 2048) &&
         in_range(c->hw_d2_ms, 4, 1024) && in_range(c->hw_c2_ms, 4, 1024) &&
         c->balance_on <= 1 && in_range(c->balance_mv, 1000, 4500) &&

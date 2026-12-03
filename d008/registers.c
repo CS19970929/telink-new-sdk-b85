@@ -49,15 +49,18 @@ static void hw_words(const Config *c,bool effective,uint16_t out[35])
     out[6] = ((uint16_t)profile->uv_high << 4) + (profile->uv_low_delay >> 4);
     out[7] = decode_voltage_delay(profile->uv_low_delay & 0x0Fu);
 
-    out[10] = profile->ocd1_threshold * 10u;
+    out[10] = dvc_threshold_a10(profile->ocd1_threshold, DVC_OC1_STEP_UV, SHUNT_UOHM);
     out[11] = (profile->ocd1_delay + 1u) * 8u;
-    out[12] = ((profile->ocd2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u) * 160u;
+    out[12] = dvc_threshold_a10((profile->ocd2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u,
+                               DVC_OC2_STEP_UV, SHUNT_UOHM);
     out[13] = (profile->ocd2_delay + 1u) * 4u;
-    out[16] = profile->occ1_threshold * 10u;
+    out[16] = dvc_threshold_a10(profile->occ1_threshold, DVC_OC1_STEP_UV, SHUNT_UOHM);
     out[17] = (profile->occ1_delay + 1u) * 8u;
-    out[18] = ((profile->occ2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u) * 160u;
+    out[18] = dvc_threshold_a10((profile->occ2_threshold & DVC_FAST_THRESHOLD_MASK) + 1u,
+                               DVC_OC2_STEP_UV, SHUNT_UOHM);
     out[19] = (profile->occ2_delay + 1u) * 4u;
-    out[22] = (profile->scd_threshold & DVC_FAST_THRESHOLD_MASK) * 400u;
+    out[22] = dvc_threshold_a10(profile->scd_threshold & DVC_FAST_THRESHOLD_MASK,
+                               DVC_SCD_STEP_UV, SHUNT_UOHM);
     out[23] = profile->scd_delay * 781u / 100u;
     out[34] = (out[2] > 500) | ((out[6] != 0) << 1) |
         ((profile->ocd1_threshold != 0) << 2) |

@@ -4,7 +4,13 @@
 
 /* 此装配使用 PC0/1，GP2～4 NTC，GP5/6 低边驱动，8 × 2 mΩ。 */
 #define D008_BLE_NAME "BT_FD190126F03200046_007"
+/* 实装分流器唯一配置入口，单位 uOhm。修改后需重新验收快保护与电流校准。 */
+#ifndef SHUNT_UOHM
 #define SHUNT_UOHM 250u
+#endif
+#if SHUNT_UOHM < 1u || SHUNT_UOHM > 65535u
+#error SHUNT_UOHM must be in 1..65535
+#endif
 #define NO_CELL 61001u
 #define CURRENT_DEADBAND_MA 200
 /* 开机及 AFE 复位时的 CADC 手动校零（CAMZ）：0 跳过，1 执行。 */

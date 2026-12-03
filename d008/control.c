@@ -1,7 +1,10 @@
 #include "control.h"
+#include "dvc_regs.h"
 
 #define BIT_OF(i) (1u << (i))
-enum { REVERSE_MA = 320, LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
+/* 与 AFE BDPT 使用同一电压门限和分流器；250 uOhm 时为 320 mA。 */
+enum { REVERSE_MA = DVC_DIODE_THRESHOLD_UV * 1000u / SHUNT_UOHM,
+       LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
 enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4 };
 
 void control_gap(Control *p)

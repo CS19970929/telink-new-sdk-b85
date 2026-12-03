@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "registers", "rtu", "afe"]
 CASES = {
     "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
+    "dvc_profile": ["afe", "product"], "dvc_profile_200": ["afe", "product"],
     "afe": ["afe", "product"], "afe_zero_enabled": ["afe", "product"], "dvc_bus": ["dvc_bus"],
     "commands": ["rtu", "registers", "product", "soc", "meter", "control"], "wide": ["sdk/wide"],
     "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
@@ -30,7 +31,7 @@ def main():
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="d008-host-") as out:
         for name, units in CASES.items():
-            case = "lifecycle" if name.startswith("lifecycle") else {"lishen_extended": "lishen", "afe_zero_enabled": "afe"}.get(name, name)
+            case = "lifecycle" if name.startswith("lifecycle") else {"lishen_extended": "lishen", "afe_zero_enabled": "afe", "dvc_profile_200": "dvc_profile"}.get(name, name)
             exe = Path(out) / (name + (".exe" if os.name == "nt" else ""))
             sdk_mock = ["-I", str(ROOT / "tests" / "dvc_sdk")] if name == "dvc_bus" else []
             if case == "lifecycle":
@@ -48,6 +49,8 @@ def main():
                 policy = ["-DD008_DEFAULTS_ID=17", "-DD008_CAPACITY_DAH=240"]
             if case == "afe":
                 policy = [f"-DD008_ENABLE_ZERO_CALIBRATION={int(name == 'afe_zero_enabled')}"]
+            if case == "dvc_profile":
+                policy = ["-DD008_ENABLE_ZERO_CALIBRATION=0", f"-DSHUNT_UOHM={200 if name == 'dvc_profile_200' else 250}u"]
             if name == "radio":
                 sdk_mock=["-Wno-missing-field-initializers"]
             subprocess.run([compiler, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", *sdk_mock, *identity, *policy,

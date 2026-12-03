@@ -1,4 +1,6 @@
 #pragma once
+#include <stdbool.h>
+#include <stdint.h>
 
 /* DVC1124-2 RM V1.2：仅定义当前驱动实际使用的寄存器与字段。
  * 不依赖 C 位域布局，不写未知保留位。 */
@@ -58,7 +60,9 @@ enum {
 enum {
     DVC_DSG_MASK_CONFIG       = (1u << 6) | (1u << 4), /* 0x50：DSG 超时关断、体二极管续流不屏蔽 */
     DVC_CHG_MASK_CONFIG       = (1u << 6) | (1u << 5) | (1u << 4) | (1u << 3), /* 0x78：CHG 超时关断、续流不屏蔽 */
-    DVC_DIODE_CONFIG          = 2, /* BDPT=2，80 uV */
+    DVC_DIODE_CONFIG          = 2, /* BDPT=2 */
+    DVC_DIODE_STEP_UV         = 40,
+    DVC_DIODE_THRESHOLD_UV    = DVC_DIODE_CONFIG * DVC_DIODE_STEP_UV,
 
     DVC_GP_HIGH_Z             = 0,
     DVC_GP_NTC                = 1,
@@ -94,3 +98,39 @@ enum {
 
     DVC_STATUS_SHUTDOWN      = 0x0F
 };
+
+/* DVC1124-2 RM V1.2 第18~21页，保护比较器使用分流器电压。
+ * 0.1 A * uOhm / 10 = uV；先保留十倍电压精度，再按芯片档位向下取整。
+ * CONFIG 中的保护参数仍为 0.1 A，协议、Flash 格式不变。
+ */
+enum {
+    DVC_OC1_STEP_UV = 250,
+    DVC_OC2_STEP_UV = 4000,
+    DVC_SCD_STEP_UV = 10000,
+    DVC_OC1_MAX_STEPS = 255,
+    DVC_OC2_MAX_STEPS = 64, /* 寄存器阈值码 + 1 */
+    DVC_SCD_MAX_STEPS = 63
+};
+
+static inline uint32_t dvc_threshold_steps(uint16_t current_a10, uint32_t step_uv,
+                                           uint32_t shunt_uohm)
+{
+    return (uint32_t)current_a10 * shunt_uohm / (step_uv * 10u);
+}
+
+static inline uint32_t dvc_threshold_a10(uint32_t steps, uint32_t step_uv,
+                                         uint32_t shunt_uohm)
+{
+    return steps * step_uv * 10u / shunt_uohm;
+}
+
+/* 保持原范围合同：请求值必须在最小和最大物理档位之间。
+ * 先比较物理量，避免整数截断后误接收超过最大阈值的请求。
+ */
+static inline bool dvc_threshold_valid(uint16_t current_a10, uint32_t step_uv,
+                                       uint32_t max_steps, uint32_t shunt_uohm)
+{
+    uint32_t voltage_a10 = (uint32_t)current_a10 * shunt_uohm;
+    return voltage_a10 >= step_uv * 10u &&
+           voltage_a10 <= max_steps * step_uv * 10u;
+}

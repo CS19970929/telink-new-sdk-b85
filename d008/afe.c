@@ -117,20 +117,23 @@ static AfeProfile protection_encode(const Config *config)
     uint16_t ov_code = config->hw_ov_mv - 500u;
     uint16_t uv_code = config->hw_uv_mv;
 
-    /* 一级过流：0.25 mV/档；当前 250 uOhm 分流器对应 1 A/档。 */
-    profile.ocd1_threshold = config->hw_d1_a10 / 10u;
-    profile.occ1_threshold = config->hw_c1_a10 / 10u;
+    /* 一级过流：0.25 mV/档；由实际分流器换算，不硬编码电流档位。 */
+    profile.ocd1_threshold = dvc_threshold_steps(config->hw_d1_a10, DVC_OC1_STEP_UV, SHUNT_UOHM);
+    profile.occ1_threshold = dvc_threshold_steps(config->hw_c1_a10, DVC_OC1_STEP_UV, SHUNT_UOHM);
     profile.ocd1_delay = config->hw_d1_ms / 8u - 1u;
     profile.occ1_delay = config->hw_c1_ms / 8u - 1u;
 
     /* 二级过流：4 mV/档，阈值码从零开始，bit6 为使能。 */
-    profile.ocd2_threshold = DVC_FAST_ENABLE | (config->hw_d2_a10 / 160u - 1u);
-    profile.occ2_threshold = DVC_FAST_ENABLE | (config->hw_c2_a10 / 160u - 1u);
+    profile.ocd2_threshold = DVC_FAST_ENABLE |
+        (dvc_threshold_steps(config->hw_d2_a10, DVC_OC2_STEP_UV, SHUNT_UOHM) - 1u);
+    profile.occ2_threshold = DVC_FAST_ENABLE |
+        (dvc_threshold_steps(config->hw_c2_a10, DVC_OC2_STEP_UV, SHUNT_UOHM) - 1u);
     profile.ocd2_delay = config->hw_d2_ms / 4u - 1u;
     profile.occ2_delay = config->hw_c2_ms / 4u - 1u;
 
     /* 短路：10 mV/档，延时 7.81 us/档。 */
-    profile.scd_threshold = DVC_FAST_ENABLE | (config->hw_sc_a10 / 400u);
+    profile.scd_threshold = DVC_FAST_ENABLE |
+        dvc_threshold_steps(config->hw_sc_a10, DVC_SCD_STEP_UV, SHUNT_UOHM);
     profile.scd_delay = config->hw_sc_us * 100u / 781u;
 
     /* 电压阈值 12 位；第二个寄存器低四位为延时。 */
