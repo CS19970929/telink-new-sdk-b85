@@ -36,6 +36,8 @@
                         <WrapPanel VerticalAlignment="Center">
                             <Button x:Name="DebugToolsButton" Content="调试工具" Click="ShowC073DebugTools_Click"
                                     Style="{StaticResource CustomerButton}" Margin="0,2,6,2"/>
+                            <Button Content="D008 MAC 二维码" Click="ShowD008MacQrLabels_Click"
+                                    Style="{StaticResource CustomerButton}" Margin="0,2,6,2"/>
                         </WrapPanel>
                     </Border>
                     <ScrollViewer x:Name="RealtimeScrollViewer" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">

@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.104.2" />
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+    <PackageReference Include="ZXing.Net" Version="0.16.9" />
     <Compile Remove="MainWindow.EventLogUi.cs" />
     <Compile Include="..\BmsTool.Windows\MainWindow.EventLogUi.cs" Link="Shared\MainWindow.EventLogUi.cs" />
     <Compile Remove="Ota.cs" />
