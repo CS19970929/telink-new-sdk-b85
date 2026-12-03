@@ -457,7 +457,7 @@ static void deployment_updates_test(void)
     puts("PASS lifecycle updates: SOC/cycle receipts persist and log is preserved");
 }
 
-static void defaults_test(bool refresh)
+static void defaults_test(bool refresh,bool sleep)
 {
     memset(flash,255,sizeof(flash));
     Config old, restored;
@@ -527,6 +527,17 @@ static void defaults_test(bool refresh)
     assert((response[3]*256u+response[4])==3200);
     assert((response[3+37*2]*256u+response[4+37*2])==5120);
 
+    if (sleep) {
+        assert(device.soc.state.percent==0);
+        samples_for(160000);
+        assert(device.valid && !power_cut && !drive);
+        samples_for(25000);
+        run_for(1000);
+        assert(power_cut && !drive && shutdown_count==1);
+        puts("PASS 16S -> 23S zero voltage: protection, SOC zero and three-minute shutdown");
+        return;
+    }
+
     device_prepare_ota();
     assert(device_checkpoint(&soc_saved)==SAVE_MORE && !drive);
     device_release_ota();
@@ -569,8 +580,9 @@ static void ota_priority_test(void)
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
-    if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true);return 0;}
-    if (argc>1 && !strcmp(argv[1],"defaults-preserve")) {defaults_test(false);return 0;}
+    if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true,false);return 0;}
+    if (argc>1 && !strcmp(argv[1],"defaults-refresh-sleep")) {defaults_test(true,true);return 0;}
+    if (argc>1 && !strcmp(argv[1],"defaults-preserve")) {defaults_test(false,false);return 0;}
     if (argc>1 && !strcmp(argv[1],"cold-init")) {
         memset(flash,255,sizeof(flash));
         powered=true;

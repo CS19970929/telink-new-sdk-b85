@@ -71,7 +71,7 @@ def main():
             if name in ("lifecycle_preserve", "lifecycle_dirty_refresh"):
                 scenarios = (("defaults-preserve",),)
             if name == "lifecycle_refresh":
-                scenarios = (("defaults-refresh",),)
+                scenarios = (("defaults-refresh",), ("defaults-refresh-sleep",))
             for args in scenarios:
                 subprocess.run([str(exe), *args], cwd=out, env=env, check=True)
 
