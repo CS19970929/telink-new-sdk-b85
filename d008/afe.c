@@ -4,7 +4,11 @@
 #include <string.h>
 
 enum {
-    ADC_DONE = DVC_STATUS_CC2_DONE | DVC_STATUS_VADC_DONE
+    ADC_DONE = DVC_STATUS_CC2_DONE | DVC_STATUS_VADC_DONE,
+    ADC_ACTIVITY_TIMEOUT_MS=1200, BALANCE_REFRESH_MS=45000,
+    NTC_REF_MIN_RAW=15000, NTC_REF_MAX_RAW=21000,
+    NTC_PULLUP_BASE_OHM=6800, NTC_PULLUP_TRIM_STEP_OHM=25,
+    NTC_TABLE_STEP_X10=50, AFE_NO_ERROR_REGISTER=0xff
 };
 
 /* 冷启动使用局部配置。运行中恢复才使用这一份临时进度。 */
@@ -32,7 +36,7 @@ typedef struct {
 static Setup runtime;
 static AfeResult setup_step(Setup *s);
 
-volatile uint8_t afe_error_reg = 0xFF;
+volatile uint8_t afe_error_reg = AFE_NO_ERROR_REGISTER;
 volatile AfeSetupError afe_error_reason = AFE_SETUP_ERR_NONE;
 volatile bool afe_zero_failed;
 volatile uint16_t afe_ntc_ref_raw, afe_ntc_gp_raw[NTC_COUNT];
@@ -58,13 +62,13 @@ static uint16_t be16(const uint8_t *p)
 
 static bool temperature(uint16_t gp, uint16_t ref, uint16_t *value)
 {
-    if (!gp || gp >= ref || ref < 15000 || ref > 21000) return false;
+    if (!gp || gp >= ref || ref < NTC_REF_MIN_RAW || ref > NTC_REF_MAX_RAW) return false;
     uint32_t ohms = (uint32_t)gp * rpu / (ref - gp);
     unsigned count = sizeof(ntc_ohms)/sizeof(ntc_ohms[0]);
     if (ohms > ntc_ohms[0] || ohms < ntc_ohms[count-1]) return false;
     for (unsigned i = 1; i < count; ++i) {
         if (ohms >= ntc_ohms[i]) {
-            *value = (i-1)*50 + (ntc_ohms[i-1]-ohms)*50/(ntc_ohms[i-1]-ntc_ohms[i]);
+            *value = (i-1)*NTC_TABLE_STEP_X10 + (ntc_ohms[i-1]-ohms)*NTC_TABLE_STEP_X10/(ntc_ohms[i-1]-ntc_ohms[i]);
             return true;
         }
     }
@@ -93,33 +97,33 @@ static AfeResult setup_error(uint8_t reg, AfeSetupError reason)
 static AfeProfile protection_encode(const Config *config)
 {
     AfeProfile profile;
-    uint16_t ov_code = config->hw_ov_mv - 500u;
+    uint16_t ov_code = config->hw_ov_mv - (unsigned)DVC_OV_OFFSET_MV;
     uint16_t uv_code = config->hw_uv_mv;
 
     /* 一级过流：0.25 mV/档；由实际分流器换算，不硬编码电流档位。 */
     profile.ocd1_threshold = dvc_threshold_steps(config->hw_d1_a10, DVC_OC1_STEP_UV, SHUNT_UOHM);
     profile.occ1_threshold = dvc_threshold_steps(config->hw_c1_a10, DVC_OC1_STEP_UV, SHUNT_UOHM);
-    profile.ocd1_delay = config->hw_d1_ms / 8u - 1u;
-    profile.occ1_delay = config->hw_c1_ms / 8u - 1u;
+    profile.ocd1_delay = config->hw_d1_ms / (unsigned)DVC_OC1_DELAY_STEP_MS - 1u;
+    profile.occ1_delay = config->hw_c1_ms / (unsigned)DVC_OC1_DELAY_STEP_MS - 1u;
 
     /* 二级过流：4 mV/档，阈值码从零开始，bit6 为使能。 */
     profile.ocd2_threshold = DVC_FAST_ENABLE |
         (dvc_threshold_steps(config->hw_d2_a10, DVC_OC2_STEP_UV, SHUNT_UOHM) - 1u);
     profile.occ2_threshold = DVC_FAST_ENABLE |
         (dvc_threshold_steps(config->hw_c2_a10, DVC_OC2_STEP_UV, SHUNT_UOHM) - 1u);
-    profile.ocd2_delay = config->hw_d2_ms / 4u - 1u;
-    profile.occ2_delay = config->hw_c2_ms / 4u - 1u;
+    profile.ocd2_delay = config->hw_d2_ms / (unsigned)DVC_OC2_DELAY_STEP_MS - 1u;
+    profile.occ2_delay = config->hw_c2_ms / (unsigned)DVC_OC2_DELAY_STEP_MS - 1u;
 
     /* 短路：10 mV/档，延时 7.81 us/档。 */
     profile.scd_threshold = DVC_FAST_ENABLE |
         dvc_threshold_steps(config->hw_sc_a10, DVC_SCD_STEP_UV, SHUNT_UOHM);
-    profile.scd_delay = config->hw_sc_us * 100u / 781u;
+    profile.scd_delay = config->hw_sc_us * (unsigned)DVC_SCD_DELAY_SCALE / (unsigned)DVC_SCD_DELAY_STEP_CENTI_US;
 
     /* 电压阈值 12 位；第二个寄存器低四位为延时。 */
     profile.ov_high = ov_code >> 4;
-    profile.ov_low_delay = ((ov_code & 0x0Fu) << 4) | voltage_delay(config->hw_ov_ms);
+    profile.ov_low_delay = ((ov_code & DVC_VOLTAGE_LOW_MASK) << 4) | voltage_delay(config->hw_ov_ms);
     profile.uv_high = uv_code >> 4;
-    profile.uv_low_delay = ((uv_code & 0x0Fu) << 4) | voltage_delay(config->hw_uv_ms);
+    profile.uv_low_delay = ((uv_code & DVC_VOLTAGE_LOW_MASK) << 4) | voltage_delay(config->hw_uv_ms);
     return profile;
 }
 
@@ -260,7 +264,7 @@ static bool calibrate_zero(const Config *c)
 static bool prepare_config(const Config *config, InitConfig *init)
 {
     if (!config || !config_valid(config))
-        return record_error(0xFF, AFE_SETUP_ERR_CONFIG);
+        return record_error(AFE_NO_ERROR_REGISTER, AFE_SETUP_ERR_CONFIG);
 
     init->protection = protection_encode(config);
     init->cell_mask = 0xFFFFFFu & ~((1u << config->cells) - 1u);
@@ -435,7 +439,7 @@ static bool finish_registers(void)
     drive_cache = 0;
     balance_cache = 0;
     drive_known = balance_known = true;
-    afe_error_reg = 0xFF;
+    afe_error_reg = AFE_NO_ERROR_REGISTER;
     afe_error_reason = AFE_SETUP_ERR_NONE;
     return true;
 }
@@ -445,7 +449,7 @@ enum { INIT_CONFIG_BUDGET_MS = 500 };
 static bool init_time_ok(uint32_t started, unsigned budget_ms)
 {
     if (dvc_elapsed_ms(started) >= budget_ms)
-        return record_error(0xFF, AFE_SETUP_ERR_TIMEOUT);
+        return record_error(AFE_NO_ERROR_REGISTER, AFE_SETUP_ERR_TIMEOUT);
     return true;
 }
 
@@ -498,7 +502,7 @@ void afe_recovery_begin(const Config *config)
 bool afe_protection_begin(const Config *config, const AfeProfile *actual)
 {
     if (!actual || !prepare_config(config, &runtime.target))
-        return record_error(0xFF, AFE_SETUP_ERR_CONFIG);
+        return record_error(AFE_NO_ERROR_REGISTER, AFE_SETUP_ERR_CONFIG);
 
     reset_measurement();
     runtime.previous = *actual;
@@ -565,7 +569,7 @@ static AfeResult setup_step(Setup *s)
             return AFE_ERROR;
         return finish_registers() ? AFE_OK : AFE_ERROR;
     default:
-        return setup_error(0xFF, AFE_SETUP_ERR_CONFIG);
+        return setup_error(AFE_NO_ERROR_REGISTER, AFE_SETUP_ERR_CONFIG);
     }
 
     if (!ok)
@@ -593,14 +597,14 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
     if (!activity_started || progress == ADC_DONE) {
         activity_ms = ms; activity_started = true; progress = 0;
     }
-    if (ms-activity_ms >= 1200u) return AFE_ERROR;
+    if (ms-activity_ms >= ADC_ACTIVITY_TIMEOUT_MS) return AFE_ERROR;
     if (seen != ADC_DONE) return AFE_WAIT;
     /* 温度通道无效不撤销同一轮可靠的电压、电流和硬件告警。 */
     if (!rpu) {
         uint8_t trim;
         if (dvc_read(DVC_REG_FRT,&trim,1)) {
             afe_ntc_trim=trim;
-            rpu=6800u+trim*25u;
+            rpu=(unsigned)NTC_PULLUP_BASE_OHM+trim*(unsigned)NTC_PULLUP_TRIM_STEP_OHM;
         }
     }
     if (!rpu || !dvc_read(DVC_REG_NTC_REF,therm,sizeof(therm)))
@@ -653,7 +657,7 @@ bool afe_set_drive(uint8_t drive)
 
 bool afe_set_balance(uint32_t balance,uint32_t ms)
 {
-    if (!balance_known || balance!=balance_cache || (balance && ms-balance_ms>=45000)) {
+    if (!balance_known || balance!=balance_cache || (balance && ms-balance_ms>=BALANCE_REFRESH_MS)) {
         uint8_t data[]={balance>>16,balance>>8,balance}, check[3];
         if (!dvc_write(DVC_REG_BALANCE_H,data,3) ||
             !dvc_read(DVC_REG_BALANCE_H,check,3) || memcmp(data,check,3)) {

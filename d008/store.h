@@ -1,6 +1,17 @@
 #pragma once
 #include "soc.h"
 typedef enum { CONFIG_DATA, SOC_DATA, EVENT_DATA, DOMAIN_COUNT } Domain;
+/* 两扇区独立轮转；NOR 白名单和日志容量共用此处。 */
+enum { D008_CONFIG_BASE=0x40000, D008_SOC_BASE=0x44000, D008_LOG_BASE=0x4c000,
+       D008_FLASH_SECTOR_BYTES=4096, D008_FLASH_PAGE_BYTES=256,
+       D008_DOMAIN_BYTES=8192 };
+/* Telink 双 APP 槽及启动标识；业务存储只读检查，不改 OTA 逻辑。 */
+#define D008_OTA_SLOT_BASE 0x20000u
+#define D008_OTA_SLOT_USABLE_BYTES 0x1f000u
+#define D008_OTA_WRITE_END 0x3f000u
+#define D008_OTA_MAX_KIB 124
+#define D008_BOOT_MARK_OFFSET 8u
+#define D008_BOOT_MARK 0x544c4e4bu
 enum { CONFIG_FORMAT_VERSION=4, SOC_FORMAT_VERSION=3, LOG_FORMAT_VERSION=2 };
 typedef enum { STORE_BAD, STORE_BLANK, STORE_VALID, STORE_IO_ERROR } StoreResult;
 StoreResult store_open(Domain domain, void *latest, unsigned size);

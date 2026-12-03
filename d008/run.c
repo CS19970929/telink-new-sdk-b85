@@ -46,7 +46,7 @@ static void sleep_exit(u8 evt,u8 *data,int n)
 _attribute_ram_code_ int main(void)
 {
     /* SDK 要求在 cpu_wakeup_init 前设定 OTA 槽。 */
-    blc_ota_setFirmwareSizeAndBootAddress(124,MULTI_BOOT_ADDR_0x20000);
+    blc_ota_setFirmwareSizeAndBootAddress(D008_OTA_MAX_KIB,MULTI_BOOT_ADDR_0x20000);
     blc_pm_select_internal_32k_crystal(); cpu_wakeup_init();
     gpio_write(GPIO_PC4,1); gpio_init(1); clock_init(SYS_CLK_16M_Crystal);
     rf_drv_ble_init(); product_radio_init();

@@ -1,9 +1,12 @@
 #include "soc.h"
 #include <stddef.h>
 
+/* 1 dAh = 0.1 Ah = 360000000 uA·s。 */
+#define UAS_PER_DAH 360000000
+
 static int64_t capacity(const Config *c)
 {
-    return (int64_t)c->capacity_dah * 360000000;
+    return (int64_t)c->capacity_dah * UAS_PER_DAH;
 }
 
 enum { SOC_FULL=1, SOC_EMPTY=2, ENDPOINT_MS=1000, DISPLAY_STEP_MS=1000 };
@@ -24,9 +27,9 @@ void soc_resize(Soc *p,unsigned previous,unsigned next)
 bool soc_restore(Soc *p,const Config *c,const SocSnapshot *s)
 {
     if (!s->capacity_dah || s->capacity_dah>10000 || s->percent>100 ||
-        s->remaining_uas<0 || s->remaining_uas>(int64_t)s->capacity_dah*360000000 ||
+        s->remaining_uas<0 || s->remaining_uas>(int64_t)s->capacity_dah*UAS_PER_DAH ||
         s->endpoint>SOC_EMPTY || (s->endpoint==SOC_EMPTY && s->remaining_uas) ||
-        (s->endpoint==SOC_FULL && s->remaining_uas!=(int64_t)s->capacity_dah*360000000)) return false;
+        (s->endpoint==SOC_FULL && s->remaining_uas!=(int64_t)s->capacity_dah*UAS_PER_DAH)) return false;
     *p=(Soc){0};
     p->initialized=true;
     p->state.remaining_uas=s->remaining_uas;

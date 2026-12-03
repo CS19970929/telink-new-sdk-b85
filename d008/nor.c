@@ -7,19 +7,19 @@
 
 static bool allowed(uint32_t addr, unsigned n)
 {
-    const uint32_t bases[] = {0x40000,0x44000,0x4c000};
+    const uint32_t bases[] = {D008_CONFIG_BASE,D008_SOC_BASE,D008_LOG_BASE};
     for (unsigned i=0;i<3;++i)
-        if (n && n<=8192 && addr>=bases[i] && addr-bases[i]<=8192u-n) return true;
+        if (n && n<=D008_DOMAIN_BYTES && addr>=bases[i] && addr-bases[i]<=(unsigned)D008_DOMAIN_BYTES-n) return true;
     return false;
 }
 
 static bool witness(void)
 {
     uint32_t mark=0;
-    if (ota_program_offset!=0 && ota_program_offset!=0x20000) return false;
-    uint32_t active=ota_program_offset ? 0 : 0x20000;
-    flash_read_page(active+8,4,(u8 *)&mark);
-    return mark==0x544c4e4b;
+    if (ota_program_offset!=0 && ota_program_offset!=D008_OTA_SLOT_BASE) return false;
+    uint32_t active=ota_program_offset ? 0 : D008_OTA_SLOT_BASE;
+    flash_read_page(active+D008_BOOT_MARK_OFFSET,4,(u8 *)&mark);
+    return mark==D008_BOOT_MARK;
 }
 
 bool nor_read(uint32_t addr,void *out,unsigned n)
@@ -52,9 +52,9 @@ static bool modify(uint32_t addr,const void *data,unsigned n)
 
 bool nor_write(uint32_t addr,const void *data,unsigned n)
 {
-    return n && n<=256u-(addr&255u) && modify(addr,data,n);
+    return n && n<=(unsigned)D008_FLASH_PAGE_BYTES-(addr&(D008_FLASH_PAGE_BYTES-1u)) && modify(addr,data,n);
 }
 bool nor_erase(uint32_t addr)
 {
-    return !(addr&4095u) && modify(addr,0,4096);
+    return !(addr&(D008_FLASH_SECTOR_BYTES-1u)) && modify(addr,0,D008_FLASH_SECTOR_BYTES);
 }

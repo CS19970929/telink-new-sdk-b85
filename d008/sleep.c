@@ -2,7 +2,7 @@
 #include "meter.h"
 #include "control.h"
 
-enum { NORMAL_LOW, VERY_LOW, UV_TIMER, UV_SHUTDOWN_MS=180000 };
+enum { NORMAL_LOW, VERY_LOW, UV_TIMER, UV_SHUTDOWN_MS=180000, MS_PER_MINUTE=60000 };
 
 static bool timer(Sleep *p,unsigned i,bool condition,uint32_t limit)
 {
@@ -33,9 +33,9 @@ bool sleep_update(Sleep *p,const Config *c,const Sample *s,bool sampled,bool und
     bool normal=false, low=false;
     if (sampled) {
         normal=timer(p,NORMAL_LOW,!s->ma && s->min_mv<=c->sleep_normal_mv,
-                     (uint32_t)c->sleep_normal_minutes*60000u);
+                     (uint32_t)c->sleep_normal_minutes*(uint32_t)MS_PER_MINUTE);
         low=timer(p,VERY_LOW,!s->ma && s->min_mv<=c->sleep_low_mv,
-                  (uint32_t)c->sleep_low_minutes*60000u);
+                  (uint32_t)c->sleep_low_minutes*(uint32_t)MS_PER_MINUTE);
     }
     bool uv=timer(p,UV_TIMER,undervoltage,UV_SHUTDOWN_MS);
     /* 已有恢复充电时不关机；读失败保留最后已知的充电状态。 */

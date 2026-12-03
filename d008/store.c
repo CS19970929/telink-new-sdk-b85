@@ -1,9 +1,15 @@
 #include "store.h"
+#include "history.h"
 #include <string.h>
 
-enum { SECTOR = 4096, EVENTS = 100, COMMIT = 0x3c };
-static const uint32_t base[] = {0x40000,0x44000,0x4c000};
-static const uint16_t stride[] = {512,64,32};
+#define STORE_CRC32_POLYNOMIAL 0xedb88320u
+
+enum { SECTOR = D008_FLASH_SECTOR_BYTES, EVENTS = D008_HISTORY_DEPTH, COMMIT = 0x3c };
+static const uint32_t base[] = {D008_CONFIG_BASE,D008_SOC_BASE,D008_LOG_BASE};
+/* 记录槽大小属于持久化格式，不能随意调整。 */
+enum { CONFIG_SLOT_BYTES=512, SOC_SLOT_BYTES=64, LOG_SLOT_BYTES=32,
+       RECORD_HEADER_BYTES=12, RECORD_SEQ_OFFSET=8, RECORD_OVERHEAD_BYTES=17 };
+static const uint16_t stride[] = {CONFIG_SLOT_BYTES,SOC_SLOT_BYTES,LOG_SLOT_BYTES};
 static const uint8_t format[] = {CONFIG_FORMAT_VERSION,SOC_FORMAT_VERSION,LOG_FORMAT_VERSION};
 typedef struct {
     uint32_t sequence, latest, pending;
@@ -32,7 +38,7 @@ static uint32_t crc(const uint8_t *p,unsigned n)
     uint32_t value=UINT32_MAX;
     while (n--) {
         value ^= *p++;
-        for (unsigned b=0;b<8;++b) value=(value>>1)^((0u-(value&1u))&0xedb88320u);
+        for (unsigned b=0;b<8;++b) value=(value>>1)^((0u-(value&1u))&STORE_CRC32_POLYNOMIAL);
     }
     return ~value;
 }
@@ -45,7 +51,7 @@ static bool valid(Domain d,const uint8_t *p,unsigned size)
 {
     return p[0]=='D' && p[1]=='8' && p[2]==format[d] && p[3]==d &&
         p[4]==(size&255u) && p[5]==(size>>8) && p[stride[d]-1]==COMMIT &&
-        get32(p+12+size)==crc(p,12+size);
+        get32(p+RECORD_HEADER_BYTES+size)==crc(p,RECORD_HEADER_BYTES+size);
 }
 
 static void index_event(uint32_t seq,uint32_t addr)
@@ -73,14 +79,14 @@ static void encode(Domain d,const void *data,unsigned size,uint32_t sequence,uin
     memset(slot,0xff,stride[d]);
     slot[0]='D'; slot[1]='8'; slot[2]=format[d]; slot[3]=d;
     slot[4]=size; slot[5]=size>>8;
-    put32(slot+8,sequence); memcpy(slot+12,data,size);
-    put32(slot+12+size,crc(slot,12+size));
+    put32(slot+RECORD_SEQ_OFFSET,sequence); memcpy(slot+RECORD_HEADER_BYTES,data,size);
+    put32(slot+RECORD_HEADER_BYTES+size,crc(slot,RECORD_HEADER_BYTES+size));
 }
 
 static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config)
 {
-    uint8_t slot[512];
-    if ((unsigned)d>=DOMAIN_COUNT || !size || size>(unsigned)stride[d]-17) return STORE_BAD;
+    uint8_t slot[CONFIG_SLOT_BYTES];
+    if ((unsigned)d>=DOMAIN_COUNT || !size || size>(unsigned)stride[d]-RECORD_OVERHEAD_BYTES) return STORE_BAD;
     Journal *j=&journal[d];
     memset(j,0,sizeof(*j)); j->bytes=size;
     if (d==EVENT_DATA) {
@@ -135,7 +141,7 @@ bool store_available(Domain d)
 
 static bool inspect_sector(uint32_t address,bool *empty)
 {
-    uint8_t data[256];
+    uint8_t data[D008_FLASH_PAGE_BYTES];
     *empty=true;
     for (unsigned off=0;off<SECTOR;off+=sizeof(data)) {
         if (!nor_read(address+off,data,sizeof(data))) return false;
@@ -193,7 +199,7 @@ bool store_prepare_space(Domain d)
 
 bool store_append(Domain d,const void *data,unsigned size)
 {
-    uint8_t slot[512],verify[512];
+    uint8_t slot[CONFIG_SLOT_BYTES],verify[CONFIG_SLOT_BYTES];
     store_deferred=false;
     if ((unsigned)d>=DOMAIN_COUNT || !data) return false;
     Journal *j=&journal[d];
@@ -208,7 +214,7 @@ bool store_append(Domain d,const void *data,unsigned size)
     }
     encode(d,data,size,j->sequence+1u,slot);
     unsigned body=16+size;
-    unsigned first=body>256?256:body;
+    unsigned first=body>D008_FLASH_PAGE_BYTES?D008_FLASH_PAGE_BYTES:body;
     if (j->pending) {
         if (!nor_read(j->pending,verify,stride[d])) {j->ready=false;return false;}
         if (!memcmp(slot,verify,stride[d])) return commit_body(d,slot,verify);

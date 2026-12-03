@@ -104,6 +104,12 @@ enum {
  * CONFIG 中的保护参数仍为 0.1 A，协议、Flash 格式不变。
  */
 enum {
+    DVC_OV_OFFSET_MV = 500,
+    DVC_VOLTAGE_LOW_MASK = 0x0F,
+    DVC_OC1_DELAY_STEP_MS = 8,
+    DVC_OC2_DELAY_STEP_MS = 4,
+    DVC_SCD_DELAY_STEP_CENTI_US = 781, /* 7.81 us，单位 0.01 us */
+    DVC_SCD_DELAY_SCALE = 100,
     DVC_OC1_STEP_UV = 250,
     DVC_OC2_STEP_UV = 4000,
     DVC_SCD_STEP_UV = 10000,

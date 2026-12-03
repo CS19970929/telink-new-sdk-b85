@@ -25,7 +25,7 @@ static union {
     uint8_t bytes[__builtin_offsetof(rf_packet_att_write_t,value)+sizeof(ota_startExt_t)];
 } ota_start_request;
 static RtuSession session;
-static uint8_t request[256], response[256];
+static uint8_t request[RTU_MAX_ADU], response[RTU_MAX_ADU];
 static unsigned request_size,response_size,sent;
 static u8 name[]=D008_BLE_NAME;
 static u8 ccc[2],ota_ccc[2],dummy[20];
@@ -44,11 +44,11 @@ bool update_preparing(void) {return ota_stage!=OTA_IDLE;}
 static bool update_layout(void)
 {
     if (!protection_ready || blc_flash_capacity!=FLASH_SIZE_512K ||
-        ota_program_bootAddr!=0x20000 || (ota_program_offset && ota_program_offset!=0x20000) ||
-        ota_firmware_max_size!=124*1024) return false;
+        ota_program_bootAddr!=D008_OTA_SLOT_BASE || (ota_program_offset && ota_program_offset!=D008_OTA_SLOT_BASE) ||
+        ota_firmware_max_size!=D008_OTA_MAX_KIB*1024) return false;
     u32 mark=0;
-    flash_read_page((ota_program_offset?0:0x20000)+8,4,(u8 *)&mark);
-    return mark==0x544c4e4b;
+    flash_read_page((ota_program_offset?0:D008_OTA_SLOT_BASE)+D008_BOOT_MARK_OFFSET,4,(u8 *)&mark);
+    return mark==D008_BOOT_MARK;
 }
 static void update_lock(bool lock)
 {
@@ -61,9 +61,9 @@ static void stack_flash(u8 event,u32 start,u32 end)
     /* B85 ota_server.o: 写入回调覆盖两 APP 槽，清理回调只覆盖目标槽。
        end 为开区间，SDK 不擦写业务区、MAC 或校准区。 */
     if (event==FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_BEGIN) {
-        if (update_layout() && start==0 && end==0x3f000) update_lock(false);
+        if (update_layout() && start==0 && end==D008_OTA_WRITE_END) update_lock(false);
     } else if (event==FLASH_OP_EVT_STACK_OTA_CLEAR_OLD_FW_BEGIN) {
-        if (update_layout() && start==ota_program_offset && end==start+0x1f000)
+        if (update_layout() && start==ota_program_offset && end==start+D008_OTA_SLOT_USABLE_BYTES)
             update_lock(false);
     } else if (event==FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END || event==FLASH_OP_EVT_STACK_OTA_CLEAR_OLD_FW_END)
         update_lock(true);

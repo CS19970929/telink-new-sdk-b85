@@ -6,7 +6,12 @@
 /* 与 AFE BDPT 使用同一电压门限和分流器；250 uOhm 时为 320 mA。 */
 enum { REVERSE_MA = DVC_DIODE_THRESHOLD_UV * 1000u / SHUNT_UOHM,
        LOAD_RELEASE_MS = 1000, HW_ALARMS = COV|CUV|OCD|OCC|SCD };
-enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4, TEMP_FAULT_MS=1000 };
+enum { BALANCE_PHASE_MS = 5000, BALANCE_MAX_CELLS = 4, TEMP_FAULT_MS=1000,
+       BALANCE_STOP_TEMP_X10=1000, BALANCE_RESUME_TEMP_X10=900,
+       CELL_HARD_MIN_MV=500, CELL_HARD_MAX_MV=4800 };
+/* 温度为 (°C+40)×10：均衡 60°C 停止、50°C 恢复。 */
+#define BALANCE_EVEN_MASK 0xaaaaaaul
+#define BALANCE_ODD_MASK 0x555555ul
 
 void control_sample_interrupted(Control *p)
 {
@@ -85,11 +90,11 @@ static uint32_t balance_update(Control *p,const Config *c,const Sample *s,uint32
         p->balance_phase_ms += periods*BALANCE_PHASE_MS;
         if (periods & 1u) p->balance_even = !p->balance_even;
     }
-    if ((bat_bad!=bat_mask && hot>=1000) || (!mos_bad && s->temp_x10[NTC_MOS]>=1000)) p->balance_hot=true;
-    if (!s->temp_faults && hot<=900 && s->temp_x10[NTC_MOS]<=900) p->balance_hot=false;
+    if ((bat_bad!=bat_mask && hot>=BALANCE_STOP_TEMP_X10) || (!mos_bad && s->temp_x10[NTC_MOS]>=BALANCE_STOP_TEMP_X10)) p->balance_hot=true;
+    if (!s->temp_faults && hot<=BALANCE_RESUME_TEMP_X10 && s->temp_x10[NTC_MOS]<=BALANCE_RESUME_TEMP_X10) p->balance_hot=false;
     if (c->balance_on && s->ma<0 && permitted && !p->balance_hot && !s->temp_faults) {
         uint32_t candidates = 0;
-        const uint32_t group = p->balance_even ? 0xaaaaaaul : 0x555555ul;
+        const uint32_t group = p->balance_even ? BALANCE_EVEN_MASK : BALANCE_ODD_MASK;
         for (unsigned i = 0; i < c->cells; ++i) {
             uint32_t bit = 1ul << i;
             unsigned delta = s->mv[i]-s->min_mv;
@@ -182,7 +187,7 @@ Outputs control_sample(Control *p, const Config *c, const Sample *s, uint32_t ms
         BIT_OF(DISCHARGE_HOT)|BIT_OF(DISCHARGE_COLD);
     /* 既有极端电压硬安全边界：真实零伏电芯禁止直接恢复充电。
      * 这不是采样有效性条件，正常三级保护和休眠仍照常运行。 */
-    bool common = !p->temp_seen || p->temp_fault || s->min_mv < 500 || s->max_mv > 4800 ||
+    bool common = !p->temp_seen || p->temp_fault || s->min_mv < CELL_HARD_MIN_MV || s->max_mv > CELL_HARD_MAX_MV ||
         (p->latched & (BIT_OF(MOS_HOT)|BIT_OF(CELL_DELTA))) || (alarms & (IWT|SCD));
     bool chg = (allowed & CHARGE) && !(p->latched & charge_faults) && !(alarms & (OCC|COV));
     bool dsg = (allowed & DISCHARGE) && !(p->latched & discharge_faults) && !(alarms & (OCD|CUV));

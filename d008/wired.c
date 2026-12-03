@@ -21,11 +21,19 @@ static uint32_t last_uart_ms,last_frame_ms,last_cell_ms, uart_tx_ms;
 static uint8_t uart_stream[512];
 static unsigned uart_size;
 static bool uart_waiting;
-enum { UART_FRAME_MAX=256, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
+enum { UART_FRAME_MAX=RTU_MAX_ADU, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
 static volatile uint32_t frame_due;
-enum { LISHEN_IDLE_TICKS=16000000 };
+/* System Timer 16 MHz；波形每次 IRQ 为 0.5 ms。 */
+enum { LISHEN_IDLE_TICKS=16000000, SIF_HALF_MS_TICKS=8000,
+       UART_ENTRY_EDGE_WINDOW_TICKS=40000, UART_ENTRY_EDGES=3,
+       A133_FRAME_INTERVAL_MS=50, A133_CELL_INTERVAL_MS=60000,
+       A133_STARTUP_FRAMES=3, A133_FIRST_SERIAL_FRAMES=3 };
+enum { LS_SYNC_TICKS=128, LS_SYNC_LOW=124, LS_BIT_TICKS=12,
+       LS_ONE_LOW=4, LS_ZERO_LOW=8, LS_TAIL_TICKS=54, LS_TAIL_LOW=50,
+       A133_SYNC_TICKS=22, A133_SYNC_LOW=20, A133_BIT_TICKS=4,
+       A133_ONE_LOW=1, A133_ZERO_LOW=3, A133_TAIL_TICKS=10, A133_TAIL_LOW=10 };
 static unsigned startup,identity_count;
-static uint8_t wave[64];
+static uint8_t wave[SIF_FRAME_MAX];
 static volatile unsigned wave_size,position,phase_ticks;
 
 static void stop_timer(void)
@@ -53,7 +61,7 @@ void wired_init(void)
     gpio_set_func(RX,AS_GPIO); gpio_set_input_en(RX,1); gpio_set_output_en(RX,0);
     gpio_setup_up_down_resistor(RX,PM_PIN_PULLDOWN_100K);
     gpio_set_interrupt_risc0(RX,POL_FALLING); gpio_en_interrupt_risc0(RX,1);
-    high_seen=false; startup=3; identity_count=0;
+    high_seen=false; startup=A133_STARTUP_FRAMES; identity_count=0;
 }
 static void uart_enter(uint32_t ms)
 {
@@ -71,13 +79,13 @@ _attribute_ram_code_ static void wave_irq(void)
 {
     unsigned duration,low;
     if (!position) {
-        duration=D008_LISHEN?128:22; low=D008_LISHEN?124:20;
+        duration=D008_LISHEN?LS_SYNC_TICKS:A133_SYNC_TICKS; low=D008_LISHEN?LS_SYNC_LOW:A133_SYNC_LOW;
     } else if (position<=wave_size*8) {
         unsigned bit=position-1;
         unsigned set=(wave[bit/8]>>(D008_LISHEN?(7-bit%8):bit%8))&1;
-        duration=D008_LISHEN?12:4; low=D008_LISHEN?(set?4:8):(set?1:3);
+        duration=D008_LISHEN?LS_BIT_TICKS:A133_BIT_TICKS; low=D008_LISHEN?(set?LS_ONE_LOW:LS_ZERO_LOW):(set?A133_ONE_LOW:A133_ZERO_LOW);
     } else {
-        duration=D008_LISHEN?54:10; low=D008_LISHEN?50:10;
+        duration=D008_LISHEN?LS_TAIL_TICKS:A133_TAIL_TICKS; low=D008_LISHEN?LS_TAIL_LOW:A133_TAIL_LOW;
     }
     gpio_write(TX,phase_ticks>=low);
     if (++phase_ticks==duration) {
@@ -94,8 +102,8 @@ _attribute_ram_code_ void wired_irq(void)
     if (reg_irq_src&FLD_IRQ_GPIO_RISC0_EN) {
         reg_irq_src=FLD_IRQ_GPIO_RISC0_EN;
         uint32_t now=clock_time();
-        if (!edges || now-first_edge>40000u) {edges=0; first_edge=now;}
-        if (++edges>=3) gpio_en_interrupt_risc0(RX,0);
+        if (!edges || now-first_edge>UART_ENTRY_EDGE_WINDOW_TICKS) {edges=0; first_edge=now;}
+        if (++edges>=UART_ENTRY_EDGES) gpio_en_interrupt_risc0(RX,0);
     }
     if (reg_tmr_sta&FLD_TMR_STA_TMR0) {
         reg_tmr_sta=FLD_TMR_STA_TMR0;
@@ -160,13 +168,13 @@ static unsigned uart_frame_size(const uint8_t *p,unsigned n)
 {
     if (n<2) return 0;
     switch (p[1]) {
-    case 3: case 6: return 8;
-    case 16: return n<7 ? 0 : 9u+p[6];
-    case 0x42:
+    case RTU_FC_READ: case RTU_FC_WRITE: return RTU_FIXED_REQUEST_BYTES;
+    case RTU_FC_WRITE_MULTIPLE: return n<RTU_MULTI_HEADER_BYTES ? 0 : RTU_MULTI_OVERHEAD+p[6];
+    case RTU_FC_MAINTENANCE:
         if (n<3) return 0;
-        if (p[2]==1) return 9;
-        if (p[2]==5) return n<7 ? 0 : 9u+p[6];
-        return 7;
+        if (p[2]==RTU_MAINT_OPEN) return RTU_MAINT_OPEN_BYTES;
+        if (p[2]==RTU_MAINT_FRAGMENT) return n<RTU_MULTI_HEADER_BYTES ? 0 : RTU_MULTI_OVERHEAD+p[6];
+        return RTU_MAINT_FIXED_BYTES;
     default: return n<4 ? 0 : n;
     }
 }
@@ -223,13 +231,13 @@ void wired_poll(uint32_t ms)
     }
     u8 irq=irq_disable();
     unsigned count=edges;
-    if (count && count<3 && clock_time()-first_edge>40000u) edges=0;
+    if (count && count<UART_ENTRY_EDGES && clock_time()-first_edge>UART_ENTRY_EDGE_WINDOW_TICKS) edges=0;
     irq_restore(irq);
-    if (count>=3) {uart_enter(ms);return;}
+    if (count>=UART_ENTRY_EDGES) {uart_enter(ms);return;}
     if (transmitting || update_active() || update_preparing()) return;
     if (!line_present()) {
         if (high_seen) gpio_set_output_en(TX,0);
-        high_seen=false; startup=3; identity_count=0; return;
+        high_seen=false; startup=A133_STARTUP_FRAMES; identity_count=0; return;
     }
     if (!high_seen) {
         high_seen=true; last_frame_ms=ms;
@@ -237,24 +245,24 @@ void wired_poll(uint32_t ms)
     }
     if (D008_LISHEN) {
         if ((int32_t)(clock_time()-frame_due)<0) return;
-    } else if (ms-last_frame_ms<50) return;
-    uint8_t type=0x3a;
-    if (startup) type=1;
-    else if (identity_count) type=0x3c;
-    else if (ms-last_cell_ms>=60000 || !last_cell_ms) type=0x3b;
+    } else if (ms-last_frame_ms<A133_FRAME_INTERVAL_MS) return;
+    uint8_t type=SIF_A133_STATUS;
+    if (startup) type=SIF_A133_STARTUP;
+    else if (identity_count) type=SIF_A133_SERIAL;
+    else if (ms-last_cell_ms>=A133_CELL_INTERVAL_MS || !last_cell_ms) type=SIF_A133_CELLS;
     unsigned size=sif_frame(&device,D008_LISHEN,type,wave);
     last_frame_ms=ms;
     if (!size) {
         if (D008_LISHEN) frame_due=clock_time()+LISHEN_IDLE_TICKS;
         return;
     }
-    if (type==1 && !--startup) last_cell_ms=0;
-    if (type==0x3c) --identity_count;
-    if (type==0x3b) {identity_count=last_cell_ms?1:3; last_cell_ms=ms;}
+    if (type==SIF_A133_STARTUP && !--startup) last_cell_ms=0;
+    if (type==SIF_A133_SERIAL) --identity_count;
+    if (type==SIF_A133_CELLS) {identity_count=last_cell_ms?1:A133_FIRST_SERIAL_FRAMES; last_cell_ms=ms;}
     irq=irq_disable();
     wave_size=size; position=phase_ticks=0; transmitting=true;
     gpio_write(TX,1); gpio_set_output_en(TX,1);
-    reg_tmr0_tick=0; reg_tmr0_capt=8000; reg_tmr_sta=FLD_TMR_STA_TMR0;
+    reg_tmr0_tick=0; reg_tmr0_capt=SIF_HALF_MS_TICKS; reg_tmr_sta=FLD_TMR_STA_TMR0;
     reg_irq_mask|=FLD_IRQ_TMR0_EN; reg_tmr_ctrl|=FLD_TMR0_EN;
     irq_restore(irq);
 }

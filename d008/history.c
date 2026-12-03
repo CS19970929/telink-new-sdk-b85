@@ -1,7 +1,8 @@
 #include "history.h"
 #include "store.h"
 
-enum { DEPTH=100, WEEK_MS=168u*3600000u };
+enum { DEPTH=D008_HISTORY_DEPTH, MS_PER_HOUR=3600000, MS_PER_MINUTE=60000, WEEK_MS=168u*3600000u,
+       HISTORY_INTERVAL_OVER_WEEK=170, HISTORY_INTERVAL_WITHIN_MINUTE=171 };
 static uint16_t pending[DEPTH], previous_faults;
 static unsigned first,count,last_id;
 static uint32_t observed_ms,interval_ms,queued,uncertain_seq,uncertain_head;
@@ -18,9 +19,9 @@ static void advance(uint32_t ms)
 void history_note(unsigned id,uint32_t ms)
 {
     advance(ms);
-    if (id>2 && id==last_id && interval_ms<=60000) return;
+    if (id>HISTORY_POWER_OFF && id==last_id && interval_ms<=MS_PER_MINUTE) return;
     unsigned code=0;
-    if (id!=1) code=interval_ms<=60000?171:interval_ms>WEEK_MS?170:(interval_ms+3599999)/3600000;
+    if (id!=HISTORY_POWER_ON) code=interval_ms<=MS_PER_MINUTE?HISTORY_INTERVAL_WITHIN_MINUTE:interval_ms>WEEK_MS?HISTORY_INTERVAL_OVER_WEEK:(interval_ms+MS_PER_HOUR-1)/MS_PER_HOUR;
     if (count==DEPTH) {first=(first+1)%DEPTH; --count;}
     pending[(first+count)%DEPTH]=(uint16_t)(id<<8|code);
     ++count; ++queued; last_id=id; interval_ms=0;

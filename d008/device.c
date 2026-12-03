@@ -30,7 +30,8 @@ static void silence(uint32_t ms);
 static void save_initial_config(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
-enum { COMMAND_REPLY_MS = 500 };
+enum { COMMAND_REPLY_MS = 500, SOC_REESTIMATE_REST_MS=5000,
+       SOC_SAVE_RETRY_MS=5000, QUIET_RECOVERY_RETRY_MS=5000, SHUTDOWN_FAIL_RETRY_MS=1000 };
 static bool soc_save_pending;
 static uint32_t soc_retry_ms, soc_rest_ms;
 static bool soc_resting;
@@ -86,7 +87,7 @@ static void restore_runtime_storage(void)
     if (d->configured && !d->soc.initialized) restore_soc();
     StoreResult log=store_open_log();
     d->storage_fault|=(d->configured && !store_available(SOC_DATA)) || log==STORE_IO_ERROR;
-    if (d->configured) history_note(1,0);
+    if (d->configured) history_note(HISTORY_POWER_ON,0);
 }
 
 /* 读取失败不覆盖正在使用的可信 RAM 配置，也不把 I/O 错误当作空白区。 */
@@ -241,7 +242,7 @@ static void service_soc(uint32_t ms)
     if (!candidate.initialized) return;
     bool updated=soc_save_pending;
     if (candidate.soc_id<soc_update_id &&
-        (D008_SOC_UPDATE_PERCENT<=100u || (soc_resting && ms-soc_rest_ms>=5000))) {
+        (D008_SOC_UPDATE_PERCENT<=100u || (soc_resting && ms-soc_rest_ms>=SOC_REESTIMATE_REST_MS))) {
         unsigned estimate=D008_SOC_UPDATE_PERCENT<=100u?D008_SOC_UPDATE_PERCENT:
             soc_estimate(&device.config,&device.sample);
         soc_manual(&candidate,&device.config,estimate,ms);
@@ -447,7 +448,7 @@ static void storage_event_poll(uint32_t ms)
         }
     }
     if (mode==SAMPLING && device.valid && device.configured && !device_busy() &&
-        !(defaults_pending && !config_committed) && soc_attempts<STORAGE_ATTEMPTS && ms-soc_retry_ms>=5000 &&
+        !(defaults_pending && !config_committed) && soc_attempts<STORAGE_ATTEMPTS && ms-soc_retry_ms>=SOC_SAVE_RETRY_MS &&
         (soc_save_pending || device.soc.soc_id<soc_update_id ||
         device.soc.cycle_id<cycle_update_id)) {
         soc_retry_ms=ms;
@@ -479,7 +480,7 @@ bool device_service(uint32_t ms)
     }
 
     storage_event_poll(ms);
-    if (mode==QUIET && ms-quiet_ms>=5000 && device.configured)
+    if (mode==QUIET && ms-quiet_ms>=QUIET_RECOVERY_RETRY_MS && device.configured)
         begin_recovery();
     return true;
 }
@@ -575,7 +576,7 @@ WriteResult device_restore(unsigned group,uint32_t ms)
         !device.configured || mode>=SHUTDOWN_SAVE) return WRITE_FAILED;
     if (group==RESET_SOC) {
         if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
-        if (!soc_resting || ms-soc_rest_ms<5000) return WRITE_FAILED;
+        if (!soc_resting || ms-soc_rest_ms<SOC_REESTIMATE_REST_MS) return WRITE_FAILED;
         return device_set_soc(soc_estimate(&device.config,&device.sample),ms);
     }
     if (group==RESET_CYCLE) return device_set_cycle(0);
@@ -626,7 +627,7 @@ static void powerdown(uint32_t ms)
     device.valid=device.hw_applied=false;
     device.outputs=(Outputs){0};
     wired_stop();
-    if (device.configured) history_note(2,ms);
+    if (device.configured) history_note(HISTORY_POWER_OFF,ms);
     bls_pm_setSuspendMask(SUSPEND_DISABLE);
     bls_pm_setAppWakeupLowPower(0,0);
     bls_ll_setAdvEnable(BLC_ADV_DISABLE);
@@ -691,7 +692,7 @@ static void handle_afe_result(AfeResult result,uint32_t ms)
         silence(ms);
     } else if (result==AFE_ERROR && mode==SAMPLING) {
         if (!failing) {failing=true; fail_ms=ms;}
-        if (ms-fail_ms>=1000) silence(ms);
+        if (ms-fail_ms>=SHUTDOWN_FAIL_RETRY_MS) silence(ms);
     }
 }
 
