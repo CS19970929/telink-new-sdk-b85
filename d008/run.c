@@ -18,7 +18,7 @@ _attribute_ram_code_ void irq_handler(void)
 static void app_wake(int source) {(void)source; wake_due=true;}
 static bool sleep_allowed(void)
 {
-    return !wired_busy() && !device_busy() && !update_active() && !product_radio_request_pending();
+    return !wired_busy() && !device_busy() && !product_radio_request_pending();
 }
 
 static int before_suspend(void)

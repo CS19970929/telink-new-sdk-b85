@@ -104,7 +104,7 @@ int main(void)
         assert(!update_active() && !ota_calls);
     }
     product_radio_poll(199);
-    assert(update_active() && ota_calls==1 && prepared==2 && !last_manual_latency);
+    assert(update_active() && ota_calls==1 && prepared==1 && !last_manual_latency);
     ota_result(OTA_WRITE_FLASH_ERR);
     assert(!update_active() && flash_locked && last_manual_latency==12);
     assert(restored_interval==24 && restored_latency==12 && restored_timeout==500);
@@ -124,7 +124,7 @@ int main(void)
     disconnected(0,NULL,0);
     pending_result=false;
     product_radio_poll(900);
-    assert(!ota_offline_retry && flash_locked && ota_calls==2);
+    assert(!update_preparing() && flash_locked && ota_calls==2);
     ota_program_offset=0x40000;
     state=BLS_LINK_STATE_CONN;
     ota_receive(&packet.att);

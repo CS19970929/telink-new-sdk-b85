@@ -405,49 +405,31 @@ static void finish_afe_operation(AfeResult result, uint32_t ms)
     }
 }
 
-bool device_service(uint32_t ms)
+static void powerdown_poll(uint32_t ms)
 {
-    service_ms=ms;
-    if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
-    if (mode==SHUTDOWN) return false;
-    if (ota_in_progress()) return true;
-    if (mode==SHUTDOWN_SAVE) {
-        uint32_t elapsed=ms-shutdown_ms;
-        if (elapsed>=SHUTDOWN_SAVE_MS-SHUTDOWN_FLASH_MARGIN_MS) {
-            device.storage_fault=true;
+    uint32_t elapsed=ms-shutdown_ms;
+    if (elapsed>=SHUTDOWN_SAVE_MS-SHUTDOWN_FLASH_MARGIN_MS) {
+        device.storage_fault=true;
+        finish_powerdown();
+    }
+    else if (ms-shutdown_attempt_ms>=SHUTDOWN_RETRY_MS &&
+             blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
+        SaveStep result=device_checkpoint(&shutdown_soc_saved);
+        if (result==SAVE_DONE || (result==SAVE_ERROR && ++shutdown_errors>=STORAGE_ATTEMPTS))
             finish_powerdown();
-        }
-        else if (ms-shutdown_attempt_ms>=SHUTDOWN_RETRY_MS &&
-                 blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
-            SaveStep result=device_checkpoint(&shutdown_soc_saved);
-            if (result==SAVE_DONE || (result==SAVE_ERROR && ++shutdown_errors>=STORAGE_ATTEMPTS))
-                finish_powerdown();
-            else shutdown_attempt_ms=result==SAVE_MORE?ms-SHUTDOWN_RETRY_MS:ms;
-        }
-        return false;
+        else shutdown_attempt_ms=result==SAVE_MORE?ms-SHUTDOWN_RETRY_MS:ms;
     }
-    if (command_shutdown_pending) {
-        /* 先让 Modbus 应答离开传输队列，按旧合同最多等 500 ms。 */
-        if (ms-command_shutdown_ms<COMMAND_REPLY_MS &&
-            (wired_reply_pending() || product_radio_reply_pending())) return true;
-        powerdown(ms);
-        return false;
-    }
-    /* 正常上电不经过主循环初始化；只有运行期重配/故障才走恢复入口。 */
-    if (mode == RECONFIGURING) {
-        finish_afe_operation(afe_runtime_step(), ms);
-        return true;
-    }
+}
 
+static void storage_event_poll(uint32_t ms)
+{
     bool save_due = init_storage_pending && ms-config_retry_ms >= CONFIG_RETRY_MS &&
                     !wired_busy() && !config_holding &&
                     blc_ll_getCurrentState() != BLS_LINK_STATE_CONN;
     if (mode == QUIET) {
         if (save_due && (defaults_pending || !store_available(CONFIG_DATA)))
             save_initial_config(ms);
-        if (ms-quiet_ms >= 5000 && device.configured)
-            begin_recovery();
-        return true;
+        return;
     }
 
     if (mode == SAMPLING && save_due)
@@ -471,6 +453,34 @@ bool device_service(uint32_t ms)
         soc_retry_ms=ms;
         service_soc(ms);
     }
+}
+
+/* 主循环仅处理真实待办事件；正常 BMS 功能在 200 ms 周期执行。 */
+bool device_service(uint32_t ms)
+{
+    service_ms=ms;
+    if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
+    if (mode==SHUTDOWN) return false;
+    if (ota_in_progress()) return true;
+    if (mode==SHUTDOWN_SAVE) {
+        powerdown_poll(ms);
+        return false;
+    }
+    if (command_shutdown_pending) {
+        /* 先让 Modbus 应答离开传输队列，按旧合同最多等 500 ms。 */
+        if (ms-command_shutdown_ms<COMMAND_REPLY_MS &&
+            (wired_reply_pending() || product_radio_reply_pending())) return true;
+        powerdown(ms);
+        return false;
+    }
+    if (mode==RECONFIGURING) {
+        finish_afe_operation(afe_runtime_step(),ms);
+        return true;
+    }
+
+    storage_event_poll(ms);
+    if (mode==QUIET && ms-quiet_ms>=5000 && device.configured)
+        begin_recovery();
     return true;
 }
 
@@ -482,8 +492,8 @@ WriteResult device_set_config(const Config *c)
     bool same = !memcmp(c, &device.config, sizeof(*c));
     if (same && config_committed)
         return WRITE_DONE;
-    if (mode == RECONFIGURING)
-        return WRITE_DEFERRED;
+    bool hardware=hardware_changed(c,&device.config);
+    if (mode==RECONFIGURING && hardware) return WRITE_DEFERRED;
     /* 已知 journal 不可用时不要先关 MOS；等待安全时机重扫。 */
     if (!store_available(CONFIG_DATA)) {
         if (!init_storage_pending) {
@@ -494,7 +504,6 @@ WriteResult device_set_config(const Config *c)
         device.storage_fault = true;
         return WRITE_FAILED;
     }
-    bool hardware = hardware_changed(c, &device.config);
     if (hardware) {
         if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
         if (!config_holding) {

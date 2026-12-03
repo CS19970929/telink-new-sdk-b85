@@ -14,7 +14,8 @@ static uint8_t drive, chip[0x80];
 static uint16_t cell_mv=3200;
 static unsigned wired_cells=D008_CELLS;
 static int32_t cc2;
-static bool sample_error;
+static bool sample_error, fail_balance_once, fail_profile_once, deny_soc_writes;
+static uint16_t high_cell_mv;
 static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
@@ -42,7 +43,7 @@ bool nor_write(uint32_t at,const void *data,unsigned n)
 {
     assert(at>=0x40000 && at+n<=0x50000 && n<=256-(at&255));
     assert(!busy_ota);
-    if (deny_writes) return false;
+    if (deny_writes || (deny_soc_writes && at>=0x44000 && at<0x46000)) return false;
     if (defer_programs) {--defer_programs;store_deferred=true;return false;}
     ++flash_writes;
     if (at<0x42000) {
@@ -89,6 +90,7 @@ DvcStartupResult dvc_startup_off(DvcStartup *startup)
 bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 {
     ++dvc_reads;
+    if (reg==0x70 && n==4 && fail_profile_once) {fail_profile_once=false;return false;}
     if (!powered || (reg==6 && fail_off) || (reg==0x70 && n==4 && fail_setup) ||
         (reg==0x1d && sample_error)) return false;
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
@@ -107,7 +109,8 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
         memcpy(data,therm,n);
     } else if (reg>=0x1d && reg<0x4d) {
         for (unsigned i=0;i<n;i+=2) {
-            unsigned raw=(reg-0x1d+i)/2<wired_cells?cell_mv*10u:0;
+            unsigned index=(reg-0x1d+i)/2;
+            unsigned raw=index<wired_cells?(high_cell_mv && index<2?high_cell_mv:cell_mv)*10u:0;
             data[i]=raw>>8;
             data[i+1]=raw;
         }
@@ -118,6 +121,7 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
 bool dvc_write(uint8_t reg,const uint8_t *data,uint8_t n)
 {
     if (!powered) return false;
+    if (reg==0x67 && n==3 && fail_balance_once) {fail_balance_once=false;return false;}
     if (reg==0) chip[0]&=data[0];
     else if (reg==1) {assert(!drive);++shutdown_count;}
     else if (reg==0x55 && n==1) chip[reg]=data[0]&~1u;
@@ -321,6 +325,10 @@ static void protection_test(void)
     assert(wait_reply(&session,open_sn,sizeof(open_sn),response)==8 && !session.staging_sn);
     assert(!memcmp(device.config.sn,"D008",4));
 
+    fail_profile_once=true;
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]==255);
+    assert(device.hw_applied && drive==15); /* 单次读取失败不关闭 MOS。 */
+    assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]!=255);
     chip[0x63]^=1; /* 芯片实际内容偏离时不能继续报告数学量化值。 */
     assert(exchange(&session,read_hw,sizeof(read_hw),response)==75 && response[3]==255);
     assert(!device.hw_applied && !drive);
@@ -622,6 +630,28 @@ int main(int argc,char **argv)
     assert(history_count()>=2 && history_at(history_count()-2,&event) && event==0x0100);
     if (argc>1 && !strcmp(argv[1],"ota-priority")) {ota_priority_test();return 0;}
 
+    if (argc>1 && !strcmp(argv[1],"output-storage")) {
+        cell_mv=3400; high_cell_mv=3500; set_current(-200);
+        fail_balance_once=true;
+        samples_for(200);
+        assert(device.valid && drive==15 && !device.afe_fault && !fail_balance_once);
+        samples_for(200);
+        assert(device.valid && drive==15 && device.outputs.balance);
+        set_current(0); high_cell_mv=0; cell_mv=3200;
+        samples_for(200);
+        unsigned before=store_events();
+        device.soc.state.remaining_uas-=1000;
+        history_note(6,ms);
+        device_prepare_ota();
+        deny_soc_writes=true;
+        bool saved=false;
+        assert(device_checkpoint(&saved)==SAVE_MORE && saved && device.storage_fault);
+        SaveStep step=SAVE_MORE;
+        for (unsigned i=0;i<100 && step==SAVE_MORE;++i) step=device_checkpoint(&saved);
+        assert(step==SAVE_DONE && store_events()>before);
+        puts("PASS independent balance writes and SOC/log checkpoints");
+        return 0;
+    }
     if (argc>1 && !strcmp(argv[1],"protection")) {protection_test();return 0;}
     if (argc>1 && !strncmp(argv[1],"sleep-",6)) {sleep_test(argv[1]);return 0;}
     if (argc>1 && !strcmp(argv[1],"afe-reset")) {
