@@ -8,6 +8,36 @@
 #define D008_CAPACITY_DAH 200
 #endif
 
+typedef char DefaultBleNameFits[(sizeof(D008_BLE_NAME)<=D008_BLE_NAME_MAX_BYTES+1)?1:-1];
+
+bool config_ble_suffix_valid(const uint8_t suffix[D008_BLE_SUFFIX_MAX_BYTES])
+{
+    bool padding=false;
+    for (unsigned i=0;i<D008_BLE_SUFFIX_MAX_BYTES;++i) {
+        uint8_t ch=suffix[i];
+        if (!ch) padding=true;
+        else if (padding || !((ch>='0' && ch<='9') || (ch>='A' && ch<='Z') ||
+                              (ch>='a' && ch<='z') || ch=='_' || ch=='-'))
+            return false;
+    }
+    return true;
+}
+
+unsigned config_ble_name(const Config *c, uint8_t name[D008_BLE_NAME_MAX_BYTES+1])
+{
+    static const uint8_t prefix[]="BT_";
+    memset(name,0,D008_BLE_NAME_MAX_BYTES+1);
+    if (!c->ble_name_suffix[0]) {
+        memcpy(name,D008_BLE_NAME,sizeof(D008_BLE_NAME)-1);
+        return sizeof(D008_BLE_NAME)-1;
+    }
+    unsigned length=0;
+    while (length<D008_BLE_SUFFIX_MAX_BYTES && c->ble_name_suffix[length]) ++length;
+    memcpy(name,prefix,sizeof(prefix)-1);
+    memcpy(name+sizeof(prefix)-1,c->ble_name_suffix,length);
+    return sizeof(prefix)-1+length;
+}
+
 void config_defaults(Config *c, unsigned cells, bool nmc)
 {
     /* 工程候选按当前装配合同取值。快保护还需分流标定、Vgs 和 SOA 验收。 */
@@ -145,4 +175,4 @@ bool config_apply_updates(Config *c)
 }
 
 /* 结构体直接编码，主机和 TC32 使用同一显式布局。 */
-typedef char ConfigLayout[(sizeof(Config)==280 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==232 && offsetof(Config,reserved)==276) ? 1 : -1];
+typedef char ConfigLayout[(offsetof(Config,ble_name_suffix)==280 && offsetof(Config,hw_ov_release_mv)==168 && offsetof(Config,update_id)==232 && offsetof(Config,reserved)==276) ? 1 : -1];

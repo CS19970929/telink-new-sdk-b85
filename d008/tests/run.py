@@ -18,7 +18,7 @@ CASES = {
     "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
     "lifecycle_dirty_refresh": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],
-    "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": [],
+    "lishen": ["sif"], "lishen_extended": ["sif"], "wire": ["sif"], "radio": ["product"],
 }
 LIFECYCLE_SCENARIOS = (
     (), ("cold-init",), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",), ("output-storage",),

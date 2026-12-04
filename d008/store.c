@@ -1,5 +1,6 @@
 #include "store.h"
 #include "history.h"
+#include <stddef.h>
 #include <string.h>
 
 #define STORE_CRC32_POLYNOMIAL 0xedb88320u
@@ -8,14 +9,19 @@ enum { SECTOR = D008_FLASH_SECTOR_BYTES, EVENTS = D008_HISTORY_DEPTH, COMMIT = 0
 static const uint32_t base[] = {D008_CONFIG_BASE,D008_SOC_BASE,D008_LOG_BASE};
 /* 记录槽大小属于持久化格式，不能随意调整。 */
 enum { CONFIG_SLOT_BYTES=512, SOC_SLOT_BYTES=64, LOG_SLOT_BYTES=32,
-       RECORD_HEADER_BYTES=12, RECORD_SEQ_OFFSET=8, RECORD_OVERHEAD_BYTES=17 };
+       RECORD_HEADER_BYTES=12, RECORD_SEQ_OFFSET=8, RECORD_CRC_BYTES=4,
+       RECORD_OVERHEAD_BYTES=RECORD_HEADER_BYTES+RECORD_CRC_BYTES+1,
+       CONFIG_V4_BYTES=offsetof(Config,ble_name_suffix),
+       CONFIG_NAME_OFFSET=RECORD_HEADER_BYTES+CONFIG_V4_BYTES+RECORD_CRC_BYTES,
+       CONFIG_NAME_CRC_OFFSET=CONFIG_NAME_OFFSET+D008_BLE_SUFFIX_MAX_BYTES };
+typedef char ConfigNameFits[(CONFIG_NAME_CRC_OFFSET+RECORD_CRC_BYTES<CONFIG_SLOT_BYTES-1)?1:-1];
 static const uint16_t stride[] = {CONFIG_SLOT_BYTES,SOC_SLOT_BYTES,LOG_SLOT_BYTES};
 static const uint8_t format[] = {CONFIG_FORMAT_VERSION,SOC_FORMAT_VERSION,LOG_FORMAT_VERSION};
 typedef struct {
     uint32_t sequence, latest, pending;
     uint16_t next[2], bytes;
     uint8_t trusted_sectors;
-    bool ready;
+    bool ready, full_config;
 } Journal;
 static Journal journal[DOMAIN_COUNT];
 bool store_deferred;
@@ -54,6 +60,17 @@ static bool valid(Domain d,const uint8_t *p,unsigned size)
         get32(p+RECORD_HEADER_BYTES+size)==crc(p,RECORD_HEADER_BYTES+size);
 }
 
+/* V4 读者仍校验同一 280 B 载荷。名称位于槽内空闲尾部，共用原提交标志。 */
+static void read_config_suffix(const uint8_t *slot,uint8_t *suffix)
+{
+    const uint8_t *stored=slot+CONFIG_NAME_OFFSET;
+    if (get32(slot+CONFIG_NAME_CRC_OFFSET)==crc(stored,D008_BLE_SUFFIX_MAX_BYTES) &&
+        config_ble_suffix_valid(stored))
+        memcpy(suffix,stored,D008_BLE_SUFFIX_MAX_BYTES);
+    else
+        memset(suffix,0,D008_BLE_SUFFIX_MAX_BYTES);
+}
+
 static void index_event(uint32_t seq,uint32_t addr)
 {
     unsigned i=0;
@@ -88,7 +105,8 @@ static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config
     uint8_t slot[CONFIG_SLOT_BYTES];
     if ((unsigned)d>=DOMAIN_COUNT || !size || size>(unsigned)stride[d]-RECORD_OVERHEAD_BYTES) return STORE_BAD;
     Journal *j=&journal[d];
-    memset(j,0,sizeof(*j)); j->bytes=size;
+    memset(j,0,sizeof(*j)); j->bytes=size; j->full_config=validate_config;
+    unsigned payload_bytes=validate_config ? CONFIG_V4_BYTES : size;
     if (d==EVENT_DATA) {
         count=0;
         log_epoch=0;
@@ -103,11 +121,13 @@ static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config
             }
             if (blank(slot,stride[d])) continue;
             dirty=true; j->next[sector]=off+stride[d];
-            if (!valid(d,slot,size)) continue;
-            uint32_t seq=get32(slot+8);
+            if (!valid(d,slot,payload_bytes)) continue;
+            uint32_t seq=get32(slot+RECORD_SEQ_OFFSET);
+            Config candidate;
             if (validate_config) {
-                Config candidate;
-                memcpy(&candidate,slot+12,sizeof(candidate));
+                memset(&candidate,0,sizeof(candidate));
+                memcpy(&candidate,slot+RECORD_HEADER_BYTES,CONFIG_V4_BYTES);
+                read_config_suffix(slot,candidate.ble_name_suffix);
                 Config final=candidate;
                 config_apply_updates(&final);
                 if (!config_valid(&final) && !config_valid(&candidate)) continue;
@@ -116,7 +136,7 @@ static StoreResult scan(Domain d,void *latest,unsigned size,bool validate_config
             if (d==EVENT_DATA) index_log(slot+12,seq,address);
             if (!j->latest || (int32_t)(seq-j->sequence)>0) {
                 j->latest=address; j->sequence=seq;
-                if (latest) memcpy(latest,slot+12,size);
+                if (latest) memcpy(latest,validate_config?(const void *)&candidate:slot+RECORD_HEADER_BYTES,size);
             }
         }
     }
@@ -204,16 +224,28 @@ bool store_append(Domain d,const void *data,unsigned size)
     if ((unsigned)d>=DOMAIN_COUNT || !data) return false;
     Journal *j=&journal[d];
     if (!j->ready || size!=j->bytes || (d==EVENT_DATA && size!=LOG_PAYLOAD_BYTES)) return false;
+    unsigned payload_bytes=j->full_config ? CONFIG_V4_BYTES : size;
+    const uint8_t *suffix=j->full_config ? ((const Config *)data)->ble_name_suffix : NULL;
     if (d!=EVENT_DATA && j->latest) {
         if (!nor_read(j->latest,verify,stride[d])) {j->ready=false;return false;}
-        if (!valid(d,verify,size) || get32(verify+8)!=j->sequence) {
+        if (!valid(d,verify,payload_bytes) || get32(verify+RECORD_SEQ_OFFSET)!=j->sequence) {
             j->ready=false;
             return false;
         }
-        if (!memcmp(verify+12,data,size)) return true;
+        if (!memcmp(verify+RECORD_HEADER_BYTES,data,payload_bytes)) {
+            if (!suffix) return true;
+            uint8_t previous[D008_BLE_SUFFIX_MAX_BYTES];
+            read_config_suffix(verify,previous);
+            if (!memcmp(suffix,previous,sizeof(previous))) return true;
+        }
     }
-    encode(d,data,size,j->sequence+1u,slot);
-    unsigned body=16+size;
+    encode(d,data,payload_bytes,j->sequence+1u,slot);
+    unsigned body=RECORD_HEADER_BYTES+payload_bytes+RECORD_CRC_BYTES;
+    if (suffix && suffix[0]) {
+        memcpy(slot+CONFIG_NAME_OFFSET,suffix,D008_BLE_SUFFIX_MAX_BYTES);
+        put32(slot+CONFIG_NAME_CRC_OFFSET,crc(suffix,D008_BLE_SUFFIX_MAX_BYTES));
+        body=CONFIG_NAME_CRC_OFFSET+RECORD_CRC_BYTES;
+    }
     unsigned first=body>D008_FLASH_PAGE_BYTES?D008_FLASH_PAGE_BYTES:body;
     if (j->pending) {
         if (!nor_read(j->pending,verify,stride[d])) {j->ready=false;return false;}

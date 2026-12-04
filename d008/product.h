@@ -3,7 +3,9 @@
 #include <stdbool.h>
 
 /* 此装配使用 PC0/1，GP2～4 NTC，GP5/6 低边驱动，8 × 2 mΩ。 */
+#define D008_HW_VERSION "HS-D008-24S100A-V1"
 #define D008_BLE_NAME "BT_FD190126F03200046_007"
+enum { D008_BLE_NAME_MAX_BYTES=24, D008_BLE_SUFFIX_MAX_BYTES=10 };
 /* 实装分流器唯一配置入口，单位 uOhm。修改后需重新验收快保护与电流校准。 */
 #ifndef SHUNT_UOHM
 #define SHUNT_UOHM 250u
@@ -43,6 +45,7 @@ typedef struct {
     uint8_t sn[32];
     uint32_t update_id[CONFIG_UPDATE_COUNT];
     uint32_t reserved; /* CONFIG V4 原保留位：区分 Build ID 回执与旧数字回执。 */
+    uint8_t ble_name_suffix[D008_BLE_SUFFIX_MAX_BYTES]; /* 零填充；空表示镜像默认名。 */
 } Config;
 
 enum { NTC_BAT1, NTC_BAT2, NTC_MOS, NTC_COUNT };
@@ -54,6 +57,8 @@ typedef struct {
 } Sample;
 
 bool limit_low(unsigned index);
+bool config_ble_suffix_valid(const uint8_t suffix[D008_BLE_SUFFIX_MAX_BYTES]);
+unsigned config_ble_name(const Config *c, uint8_t name[D008_BLE_NAME_MAX_BYTES+1]);
 void config_defaults(Config *c, unsigned cells, bool nmc);
 /* 偶数标记，不触发旧固件的奇数出厂事务。 */
 #define CONFIG_BUILD_RECEIPT_TAG 0x44384202u

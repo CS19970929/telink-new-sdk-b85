@@ -122,10 +122,13 @@ unsigned rtu_channel(RtuSession *s,const uint8_t *p,unsigned n,uint8_t *out,uint
             error=RTU_ERR_VALUE;
             if ((op==RTU_FC_WRITE && n==RTU_FIXED_REQUEST_BYTES) || (op==RTU_FC_WRITE_MULTIPLE && count && count<=RTU_MAX_WRITE_WORDS && reg+count<=UINT16_MAX+1u &&
                 n==RTU_MULTI_OVERHEAD+count*2 && p[6]==count*2)) {
-                /* 广播保留给普通参数，SOC、功率控制和休眠只接受单播。 */
-                if (!p[0] && (s->token || reg==MB_REG_SOC || reg==MB_REG_CYCLES || reg==MB_REG_RESTORE_GROUP || reg==MB_REG_SHUTDOWN || (reg<MB_REG_MOS_END && reg+count>MB_REG_MOS_ID))) return 0;
+                /* 设备改名和功率相关命令只接受单播。 */
+                if (!p[0] && (s->token || reg==MB_REG_BLE_NAME || reg==MB_REG_SOC || reg==MB_REG_CYCLES ||
+                    reg==MB_REG_RESTORE_GROUP || reg==MB_REG_SHUTDOWN ||
+                    (reg<MB_REG_MOS_END && reg+count>MB_REG_MOS_ID))) return 0;
                 const uint8_t *data=p+(op==RTU_FC_WRITE?4:7);
-                error=write_request(s,reg,count,data,ms);
+                error=reg==MB_REG_BLE_NAME && op!=RTU_FC_WRITE_MULTIPLE
+                    ? RTU_ERR_ADDRESS : write_request(s,reg,count,data,ms);
                 if (error==RTU_PENDING) return RTU_PENDING;
                 ++s->sequence; s->result=error;
                 memcpy(out,p,6); length=6;

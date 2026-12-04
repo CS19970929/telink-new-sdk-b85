@@ -27,14 +27,16 @@ static union {
 static RtuSession session;
 static uint8_t request[RTU_MAX_ADU], response[RTU_MAX_ADU];
 static unsigned request_size,response_size,sent;
-static u8 name[]=D008_BLE_NAME;
+static u8 name[D008_BLE_NAME_MAX_BYTES+1];
+static u8 advertised_suffix[D008_BLE_SUFFIX_MAX_BYTES];
 static u8 ccc[2],ota_ccc[2],dummy[20];
 static const u16 primary=GATT_UUID_PRIMARY_SERVICE, characteristic=GATT_UUID_CHARACTER;
 static const u16 gap=SERVICE_UUID_GENERIC_ACCESS, name_id=GATT_UUID_DEVICE_NAME, ccc_id=GATT_UUID_CLIENT_CHAR_CFG;
 static const u8 spp[]={TELINK_SPP_UUID_SERVICE}, rx_id[]={TELINK_SPP_DATA_SERVER2CLIENT},
     tx_id[]={TELINK_SPP_DATA_CLIENT2SERVER}, ota_service[]={TELINK_OTA_UUID_SERVICE},
     ota_id[]={TELINK_SPP_DATA_OTA};
-static const u8 name_decl[]={CHAR_PROP_READ,3,0,0,0x2a};
+enum { GAP_NAME_HANDLE=3 };
+static const u8 name_decl[]={CHAR_PROP_READ,GAP_NAME_HANDLE,0,0,0x2a};
 static const u8 rx_decl[]={CHAR_PROP_WRITE|CHAR_PROP_WRITE_WITHOUT_RSP,6,0,TELINK_SPP_DATA_SERVER2CLIENT};
 static const u8 tx_decl[]={CHAR_PROP_READ|CHAR_PROP_NOTIFY,8,0,TELINK_SPP_DATA_CLIENT2SERVER};
 static const u8 ota_decl[]={CHAR_PROP_WRITE_WITHOUT_RSP|CHAR_PROP_WRITE|CHAR_PROP_NOTIFY|CHAR_PROP_READ,12,0,TELINK_SPP_DATA_OTA};
@@ -95,9 +97,9 @@ static int ota_receive(void *packet)
     return ota_stage==OTA_IDLE ? otaWrite(packet) : 0;
 }
 #define A(n,perm,id,val) {n,perm,sizeof(id),sizeof(val),(u8 *)&id,(u8 *)&val}
-static const attribute_t attrs[]={
+static attribute_t attrs[]={
     {13}, A(3,ATT_PERMISSIONS_READ,primary,gap), A(0,ATT_PERMISSIONS_READ,characteristic,name_decl),
-    {0,ATT_PERMISSIONS_READ,2,sizeof(name)-1,(u8 *)&name_id,name},
+    [GAP_NAME_HANDLE]={0,ATT_PERMISSIONS_READ,2,0,(u8 *)&name_id,name},
     A(6,ATT_PERMISSIONS_READ,primary,spp), A(0,ATT_PERMISSIONS_READ,characteristic,rx_decl),
     {0,ATT_PERMISSIONS_WRITE,16,sizeof(dummy),(u8 *)rx_id,dummy,receive},
     A(0,ATT_PERMISSIONS_READ,characteristic,tx_decl), A(0,ATT_PERMISSIONS_READ,tx_id,dummy),
@@ -106,6 +108,19 @@ static const attribute_t attrs[]={
     {0,ATT_PERMISSIONS_RDWR,16,sizeof(dummy),(u8 *)ota_id,dummy,ota_receive},
     A(0,ATT_PERMISSIONS_RDWR,ccc_id,ota_ccc)
 };
+static void apply_ble_name(void)
+{
+    /* 名称占用扫描响应；SDK 支持在主循环更新，无需中断连接或关闭广播。 */
+    u8 scan[2+sizeof(name)];
+    unsigned length=config_ble_name(&device.config,scan+2);
+    scan[0]=1+length;
+    scan[1]=DT_COMPLETE_LOCAL_NAME;
+    if (bls_ll_setScanRspData(scan,2+length)!=BLE_SUCCESS) return;
+    memcpy(name,scan+2,sizeof(name));
+    attrs[GAP_NAME_HANDLE].attrLen=length;
+    memcpy(advertised_suffix,device.config.ble_name_suffix,sizeof(advertised_suffix));
+}
+
 static void ota_start(void)
 {
     normal_interval=bls_ll_getConnectionInterval();
@@ -207,9 +222,7 @@ void product_radio_init(void)
     bls_app_registerEventCallback(BLT_EV_FLAG_TERMINATE,disconnected);
     if (random) blc_ll_setRandomAddr(device_address);
     const u8 adv[]={2,DT_FLAGS,6,17,0x07,TELINK_SPP_UUID_SERVICE};
-    u8 scan[31]={sizeof(name),DT_COMPLETE_LOCAL_NAME};
-    memcpy(scan+2,name,sizeof(name)-1);
-    bls_ll_setAdvData((u8 *)adv,sizeof(adv)); bls_ll_setScanRspData(scan,sizeof(name)+1);
+    bls_ll_setAdvData((u8 *)adv,sizeof(adv));
     bls_ll_setAdvParam(ADV_INTERVAL_500MS,ADV_INTERVAL_500MS,ADV_TYPE_CONNECTABLE_UNDIRECTED,
         random?OWN_ADDRESS_RANDOM:OWN_ADDRESS_PUBLIC,0,0,BLT_ENABLE_ADV_ALL,ADV_FP_NONE);
     rf_set_power_level_index(RF_POWER_P0dBm);
@@ -218,7 +231,8 @@ void product_radio_init(void)
 
 void product_radio_start(void)
 {
-    /* 不以 AFE、参数、采样或存储成功作为广播/OTA 门禁。 */
+    /* 此时已读取 CONFIG。AFE 或存储失败时仍发布可用名称。 */
+    apply_ble_name();
     bls_ll_setAdvEnable(BLC_ADV_ENABLE);
 }
 bool product_radio_request_pending(void) {return request_size!=0 || update_preparing();}
@@ -243,4 +257,8 @@ void product_radio_poll(uint32_t ms)
         if (blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE,8,response+sent,n)==BLE_SUCCESS)
             if ((sent+=n)==response_size) response_size=0;
     }
+    if (!response_size && !ble_updating && ota_stage==OTA_IDLE &&
+        (!attrs[GAP_NAME_HANDLE].attrLen ||
+         memcmp(advertised_suffix,device.config.ble_name_suffix,sizeof(advertised_suffix))))
+        apply_ble_name();
 }

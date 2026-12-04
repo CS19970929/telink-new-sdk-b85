@@ -264,7 +264,8 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
     unsigned v=0;
     if (r<3) v=((unsigned)device_address[5-r*2]<<8)|device_address[4-r*2];
     else if (r>=MB_REG_BLE_NAME && r<MB_REG_BLE_NAME_END) {
-        static const uint8_t name[]=D008_BLE_NAME;
+        uint8_t name[D008_BLE_NAME_MAX_BYTES+1];
+        config_ble_name(c,name);
         v=word(name+2*(r-MB_REG_BLE_NAME));
     }
     else if (r>=MB_REG_REPORT && r<=MB_REG_REPORT_LAST) v=report(r-MB_REG_REPORT);
@@ -273,7 +274,7 @@ bool register_read(const RtuSession *session,uint16_t r,uint16_t *value)
             REPORT_BAT_COLD,REPORT_MOS_TEMP,REPORT_MAX_MV,REPORT_MIN_MV,REPORT_DELTA_MV};
         v=r==MB_REG_SUMMARY?MB_SUMMARY_SIGNATURE:r==MB_REG_SUMMARY_VERSION?1:r==MB_REG_SUMMARY_CURRENT?report(REPORT_CHARGE_CURRENT)-report(REPORT_DISCHARGE_CURRENT):report(positions[r-MB_REG_SUMMARY]);
     } else if (r>=MB_REG_IDENTITY && r<MB_REG_IDENTITY_END) {
-        static const uint8_t hw[32]="HS-D008-24S100A-V1", fw[32]=
+        static const uint8_t hw[32]=D008_HW_VERSION, fw[32]=
             "D008-CLEAN-" D008_BUILD_TAG D008_WIRE_TAG;
         unsigned i=r-MB_REG_IDENTITY;
         v=word((i<16?c->sn:i<32?hw:fw)+2*(i%16));
@@ -391,7 +392,12 @@ unsigned register_write(RtuSession *s,uint16_t r,unsigned n,const uint8_t *p,uin
         if (n!=1 || v==UINT16_MAX) return RTU_ERR_VALUE;
         return write_status(device_set_cycle(v));
     }
-    if (r==MB_REG_CAPACITY && n==1) c.capacity_dah=v;
+    if (r==MB_REG_BLE_NAME) {
+        if (!n || n>D008_BLE_SUFFIX_MAX_BYTES/2) return RTU_ERR_VALUE;
+        memset(c.ble_name_suffix,0,sizeof(c.ble_name_suffix));
+        memcpy(c.ble_name_suffix,p,2*n);
+        if (!c.ble_name_suffix[0] || !config_ble_suffix_valid(c.ble_name_suffix)) return RTU_ERR_VALUE;
+    } else if (r==MB_REG_CAPACITY && n==1) c.capacity_dah=v;
     else if (r==MB_REG_SOC100 && n==2) {c.full_mv=v; c.empty_mv=word(p+2);}
     else if (r==MB_REG_SLEEP && n==5) {
         if (word(p+8)!=LEGACY_AFE_MINUTES) return RTU_ERR_VALUE;

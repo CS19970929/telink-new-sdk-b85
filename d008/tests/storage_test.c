@@ -6,6 +6,7 @@
 static uint8_t flash[0x10000],baseline[sizeof(flash)];
 static int budget=-1;
 static bool refuse_marker, refuse_second, incomplete_erase;
+enum { CONFIG_V4_TEST_BYTES=280, CONFIG_NAME_TEST_OFFSET=296, NAMED_CONFIG_WRITE_BYTES=311 };
 static uint32_t fail_read;
 static unsigned erases[16], programs[16];
 bool nor_read(uint32_t at,void *out,unsigned n)
@@ -66,7 +67,7 @@ static void wear(Domain domain, unsigned sector, unsigned slots, unsigned saves)
 {
     uint8_t payload[sizeof(Config)]={0}, latest[sizeof(Config)];
     unsigned size=domain==EVENT_DATA?LOG_PAYLOAD_BYTES:
-                  domain==CONFIG_DATA?sizeof(Config):sizeof(SocSnapshot);
+                  domain==CONFIG_DATA?CONFIG_V4_TEST_BYTES:sizeof(SocSnapshot);
     memset(flash,255,sizeof(flash));
     memset(erases,0,sizeof(erases));
     memset(programs,0,sizeof(programs));
@@ -147,6 +148,49 @@ static void independent_initialization(void)
     puts("NOR: old format take-over, spare recovery, power cuts, invalid fallback and full CONFIG preservation");
 }
 
+static void ble_name_commit(void)
+{
+    Config previous, renamed, restored;
+    uint8_t v4[CONFIG_V4_TEST_BYTES], old_readback[sizeof(v4)];
+    config_defaults(&previous,16,false);
+    previous.capacity_dah=500;
+    previous.offset_ma=-25;
+    memcpy(previous.sn,"KEEP-ME",7);
+    memcpy(v4,&previous,sizeof(v4));
+    memset(flash,255,sizeof(flash));
+    assert(store_open(CONFIG_DATA,NULL,sizeof(v4))==STORE_BLANK);
+    assert(store_append(CONFIG_DATA,v4,sizeof(v4)));
+    assert(store_open_config(&restored)==STORE_VALID);
+    assert(!memcmp(&restored,&previous,sizeof(previous)));
+    renamed=previous;
+    memcpy(renamed.ble_name_suffix,"shop-007",8);
+    memcpy(baseline,flash,sizeof(flash));
+
+    /* 旧正文 296 B、名称及其 CRC 14 B、最后 1 B 提交标记。 */
+    for (int cut=0;cut<=NAMED_CONFIG_WRITE_BYTES;++cut) {
+        memcpy(flash,baseline,sizeof(flash));
+        assert(store_open_config(&restored)==STORE_VALID);
+        budget=cut;
+        bool committed=store_append(CONFIG_DATA,&renamed,sizeof(renamed));
+        budget=-1;
+        assert(committed==(cut==NAMED_CONFIG_WRITE_BYTES));
+        assert(store_open_config(&restored)==STORE_VALID);
+        assert(!memcmp(&restored,committed?&renamed:&previous,sizeof(restored)));
+    }
+    assert(store_open(CONFIG_DATA,old_readback,sizeof(v4))==STORE_VALID);
+    assert(!memcmp(old_readback,v4,sizeof(v4))); /* 旧 V4 固件仍能读到原配置。 */
+    assert(store_open_config(&restored)==STORE_VALID);
+    unsigned writes=programs[0];
+    assert(store_append(CONFIG_DATA,&renamed,sizeof(renamed)) && programs[0]==writes);
+    renamed.capacity_dah=490;
+    assert(store_append(CONFIG_DATA,&renamed,sizeof(renamed)));
+    assert(store_open_config(&restored)==STORE_VALID && !memcmp(&restored,&renamed,sizeof(restored)));
+    flash[2*512+CONFIG_NAME_TEST_OFFSET]^=1; /* 单独破坏名称扩展，业务配置仍合法。 */
+    assert(store_open_config(&restored)==STORE_VALID);
+    assert(restored.capacity_dah==490 && !restored.ble_name_suffix[0]);
+    puts("NOR: V4 CONFIG preserves business data and commits the BLE name atomically");
+}
+
 static void defaults_commit(void)
 {
     Config before, next, loaded;
@@ -154,6 +198,7 @@ static void defaults_commit(void)
     config_defaults(&next,23,false);
     memset(flash,255,sizeof(flash));
     before.gain_ppm=998000;
+    memcpy(before.ble_name_suffix,"shop-007",8);
     before.update_id[UPDATE_SLEEP]=1;
     assert(store_open_config(&loaded)==STORE_BLANK);
     for (unsigned i=0;i<16;++i) {
@@ -161,7 +206,7 @@ static void defaults_commit(void)
         assert(store_append(CONFIG_DATA,&before,sizeof(before)));
     }
     memcpy(baseline,flash,sizeof(flash));
-    const unsigned cut_at[]={0,4095,4096,4351,4352,4391,4392,4393};
+    const unsigned cut_at[]={0,4095,4096,4351,4352,4391,4392,4405,4406,4407};
     for (unsigned i=0;i<sizeof(cut_at)/sizeof(*cut_at);++i) {
         memcpy(flash,baseline,sizeof(flash));
         assert(store_open_config(&loaded)==STORE_VALID && !memcmp(&before,&loaded,sizeof(before)));
@@ -172,11 +217,12 @@ static void defaults_commit(void)
         budget=cut_at[i];
         bool committed=store_append(CONFIG_DATA,&loaded,sizeof(loaded));
         budget=-1;
-        assert(committed==(cut_at[i]==4393));
+        assert(committed==(cut_at[i]==4096+NAMED_CONFIG_WRITE_BYTES));
         assert(!memcmp(flash+4096,baseline+4096,sizeof(flash)-4096));
         assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==(committed?23:16));
         assert(loaded.update_id[UPDATE_DEFAULTS]==(committed?42u:0u));
         assert(loaded.reserved==(committed?CONFIG_BUILD_RECEIPT_TAG:0u));
+        assert(!memcmp(loaded.ble_name_suffix,before.ble_name_suffix,sizeof(loaded.ble_name_suffix)));
         if (!committed) assert(config_apply_defaults(&loaded,&next,42));
         assert(store_append(CONFIG_DATA,&loaded,sizeof(loaded)));
         assert(store_open_config(&loaded)==STORE_VALID && loaded.cells==23);
@@ -367,7 +413,7 @@ int main(void)
             assert(store_event_at(j,&event) && event==i-j);
         }
     }
-    domain_cuts(CONFIG_DATA,sizeof(Config),0,8);
+    domain_cuts(CONFIG_DATA,CONFIG_V4_TEST_BYTES,0,8);
     domain_cuts(SOC_DATA,sizeof(SocSnapshot),4,64);
     log_append_cuts();
     legacy_log_epoch();
@@ -376,6 +422,7 @@ int main(void)
     prepare_soc_space();
     independent_initialization();
     defaults_commit();
+    ble_name_commit();
     wear(CONFIG_DATA,0,8,10000);
     wear(SOC_DATA,4,64,100000);
     wear(EVENT_DATA,12,128,250000);

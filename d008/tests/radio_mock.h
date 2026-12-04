@@ -17,7 +17,7 @@ typedef struct {u16 ota_cmd;} ota_start_t;
 typedef struct {u16 ota_cmd;u8 pdu_length,version_compare,rsvd[16];} ota_startExt_t;
 typedef struct {u16 ota_cmd;u8 result,rsvd;} ota_result_t;
 typedef struct {
-    unsigned count, permissions, uuid_length, length;
+    unsigned count, permissions, uuid_length, attrLen;
     u8 *uuid, *value;
     int (*write)(void *);
 } attribute_t;
@@ -46,7 +46,8 @@ enum { CMD_OTA_START=0xff01, CMD_OTA_START_EXT=0xff03, CMD_OTA_RESULT=0xff06,
 static unsigned state, ota_calls, notify_blocked, notices, last_manual_latency;
 static unsigned restored_interval, restored_latency, restored_timeout, negotiated_mtu;
 static uint8_t notifications[256], ota_failure;
-static unsigned notification_size;
+static unsigned notification_size, scan_response_size, scan_updates;
+static uint8_t scan_response[31];
 static bool flash_locked, advertising;
 static unsigned blc_flash_capacity=FLASH_SIZE_512K;
 static u32 ota_program_bootAddr=0x20000, ota_program_offset=0x20000;
@@ -93,7 +94,14 @@ static void flash_read_page(u32 address,u32 size,u8 *value)
 #define bls_app_registerEventCallback(n,fn) ((void)(n),(void)(fn))
 #define blc_ll_setRandomAddr(p) ((void)(p))
 #define bls_ll_setAdvData(p,n) ((void)(p),(void)(n))
-#define bls_ll_setScanRspData(p,n) ((void)(p),(void)(n))
+static unsigned bls_ll_setScanRspData(const u8 *p,unsigned n)
+{
+    if (n>sizeof(scan_response)) return 0x12;
+    memcpy(scan_response,p,n);
+    scan_response_size=n;
+    ++scan_updates;
+    return BLE_SUCCESS;
+}
 #define bls_ll_setAdvParam(...) ((void)0)
 #define rf_set_power_level_index(n) ((void)(n))
 #define bls_ll_setAdvEnable(n) ((void)(advertising=((n)==BLC_ADV_ENABLE)))

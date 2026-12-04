@@ -71,8 +71,19 @@ int main(void)
     device.afe_fault=true;
     product_radio_start();
     assert(advertising); /* AFE 失败也必须开启广播和 OTA。 */
+    assert(scan_response_size==sizeof(D008_BLE_NAME)+1 && scan_response[1]==DT_COMPLETE_LOCAL_NAME);
+    assert(!memcmp(scan_response+2,D008_BLE_NAME,sizeof(D008_BLE_NAME)-1));
+    assert(attrs[GAP_NAME_HANDLE].attrLen==sizeof(D008_BLE_NAME)-1);
     state=BLS_LINK_STATE_CONN;
     ccc[0]=ota_ccc[0]=1;
+    memcpy(device.config.ble_name_suffix,"shop_7",6);
+    product_radio_poll(1);
+    assert(state==BLS_LINK_STATE_CONN && advertising && scan_updates==2);
+    assert(scan_response_size==11 && scan_response[0]==10 && scan_response[1]==DT_COMPLETE_LOCAL_NAME);
+    assert(!memcmp(scan_response+2,"BT_shop_7",9));
+    assert(attrs[GAP_NAME_HANDLE].attrLen==9 && !strcmp((const char *)name,"BT_shop_7"));
+    product_radio_poll(2);
+    assert(scan_updates==2);
     union {
         rf_packet_att_write_t att;
         uint8_t bytes[160];

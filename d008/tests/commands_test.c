@@ -29,7 +29,12 @@ WriteResult device_set_soc(unsigned percent,uint32_t ms)
 }
 WriteResult device_set_cycle(unsigned cycles) {(void)cycles;return WRITE_FAILED;}
 WriteResult device_restore(unsigned group,uint32_t ms) {(void)group;(void)ms;return WRITE_FAILED;}
-WriteResult device_set_config(const Config *config) {device.config=*config;return WRITE_DONE;}
+static WriteResult config_result=WRITE_DONE;
+WriteResult device_set_config(const Config *config)
+{
+    if (config_result==WRITE_DONE) device.config=*config;
+    return config_result;
+}
 bool device_refresh_hw(void) {return false;}
 bool device_set_allowed(uint8_t allowed,uint32_t ms) {(void)allowed;(void)ms;return false;}
 uint16_t device_mos_status(void) {return 0;}
@@ -44,6 +49,44 @@ static unsigned request(RtuSession *session,uint8_t *frame,unsigned bytes,uint8_
     return rtu_channel(session,frame,bytes+2,reply,ms);
 }
 
+static void expect_ble_name(RtuSession *session,const char *expected,uint32_t ms)
+{
+    uint8_t frame[]={1,3,1,0,0,12,0,0}, reply[256], expected_bytes[24]={0};
+    memcpy(expected_bytes,expected,strlen(expected));
+    assert(request(session,frame,6,reply,ms)==29 && reply[2]==24);
+    assert(!memcmp(reply+3,expected_bytes,sizeof(expected_bytes)));
+}
+
+static void rename_ble(void)
+{
+    RtuSession writer={0},reader={0};
+    uint8_t reply[256], write[]={1,0x10,1,0,0,2,4,'A','-','7',0,0,0};
+    expect_ble_name(&reader,D008_BLE_NAME,0);
+    config_result=WRITE_FAILED;
+    assert(request(&writer,write,11,reply,1)==5 && reply[1]==0x90 && reply[2]==4);
+    expect_ble_name(&reader,D008_BLE_NAME,2);
+    config_result=WRITE_DEFERRED;
+    assert(request(&writer,write,11,reply,3)==RTU_PENDING);
+    expect_ble_name(&reader,D008_BLE_NAME,4);
+    config_result=WRITE_DONE;
+    assert(request(&writer,write,11,reply,13)==8 && !memcmp(reply,write,6));
+    expect_ble_name(&reader,"BT_A-7",14);
+    write[7]=0; /* 中间的零后面还有字符。 */
+    assert(request(&writer,write,11,reply,15)==5 && reply[2]==3);
+    write[7]=' ';
+    assert(request(&writer,write,11,reply,16)==5 && reply[2]==3);
+    write[7]='B';
+    write[0]=0; /* 广播改名无效。 */
+    assert(!request(&writer,write,11,reply,17));
+    uint8_t single[]={1,6,1,0,'A','0',0,0};
+    assert(request(&writer,single,6,reply,18)==5 && reply[2]==2);
+    expect_ble_name(&reader,"BT_A-7",19);
+    uint8_t longest[]={1,0x10,1,0,0,5,10,'1','2','3','4','5','6','7','8','9','0',0,0};
+    assert(request(&writer,longest,17,reply,20)==8);
+    expect_ble_name(&reader,"BT_1234567890",21);
+    memset(device.config.ble_name_suffix,0,sizeof(device.config.ble_name_suffix));
+}
+
 int main(void)
 {
     RtuSession session={0};
@@ -51,6 +94,11 @@ int main(void)
 
     /* Classic 和 Android 用同一 24 字读取。每字大端，Build ID 的低字在前。 */
     config_defaults(&device.config,16,false);
+    rename_ble();
+    uint8_t identity[]={1,3,0xc0,0x12,0,32,0,0};
+    assert(request(&session,identity,6,reply,0)==69);
+    assert(!memcmp(reply+3,"HS-D008-24S100A-V1",18));
+    assert(!memcmp(reply+35,"D008-CLEAN-",11));
     uint16_t value;
     RtuSession maintenance={.token=1};
     const uint8_t obsolete_clear[]={0,9};
