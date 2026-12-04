@@ -20,11 +20,13 @@ static void voltage_endpoints(const Config *c)
     }
     assert(p.state.remaining_uas==(int64_t)c->capacity_dah*360000000 && p.state.percent==86);
     s.max_mv=3300;
-    for (unsigned ms=1200;ms<=5000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
-    assert(p.state.percent==90);
+    for (unsigned ms=1200;ms<=10999;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
+    assert(p.state.percent==86);
+    sample_at(&p,c,&s,&trip,true,11000);
+    assert(p.state.percent==87);
     SocSnapshot snapshot=soc_snapshot(&p,c);
-    assert(soc_restore(&p,c,&snapshot) && p.state.percent==90 && soc_percent(&p,c)==100);
-    for (unsigned ms=200;ms<=10000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
+    assert(soc_restore(&p,c,&snapshot) && p.state.percent==87 && soc_percent(&p,c)==100);
+    for (unsigned ms=200;ms<=130000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
     assert(p.state.percent==100);
 
     soc_manual(&p,c,12,0);
@@ -32,11 +34,11 @@ static void voltage_endpoints(const Config *c)
     for (unsigned ms=0;ms<=1000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
     assert(!p.state.remaining_uas && p.state.percent==12);
     s.ma=0; s.min_mv=3100;
-    for (unsigned ms=1200;ms<=12000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
+    for (unsigned ms=1200;ms<=111000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
     assert(p.state.percent==1 && soc_percent(&p,c)==0);
     snapshot=soc_snapshot(&p,c);
     assert(soc_restore(&p,c,&snapshot));
-    for (unsigned ms=200;ms<=1000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
+    for (unsigned ms=200;ms<=10000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
     assert(p.state.percent==0);
 }
 
@@ -57,6 +59,12 @@ static void voltage_edges(const Config *c)
     s.ma=200;
     for (unsigned ms=600;ms<=2400;ms+=200) sample_at(&p,c,&s,&trip,true,t+ms);
     assert(p.state.percent==40 && !p.endpoint && p.state.remaining_uas<(int64_t)c->capacity_dah*360000000);
+    for (unsigned ms=2600;ms<=10400;ms+=200) sample_at(&p,c,&s,&trip,true,t+ms);
+    assert(p.state.percent==41 && !p.endpoint); /* 反向放电也继续消除端点显示残差。 */
+    SocSnapshot lag=soc_snapshot(&p,c);
+    assert(soc_restore(&p,c,&lag) && p.chase_direction);
+    for (unsigned ms=200;ms<=10000;ms+=200) sample_at(&p,c,&s,&trip,true,ms);
+    assert(p.state.percent==42);
 
     soc_manual(&p,c,40,0);
     s.ma=200;
@@ -88,16 +96,66 @@ static void voltage_edges(const Config *c)
     assert(soc_percent(&p,c)==50 && !p.endpoint); /* 采样失败后，旧方向失效。 */
 }
 
+static void early_and_invalid(const Config *c)
+{
+    Soc p={0};
+    Outputs o={0};
+    Sample s={.min_mv=3300,.max_mv=c->full_mv-80,.sum_mv=16*3300u,.ma=-1000};
+    const int64_t full=(int64_t)c->capacity_dah*360000000;
+    soc_manual(&p,c,70,0);
+    for (unsigned ms=0;ms<10000;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.state.remaining_uas==full*70/100+50*200000);
+    for (unsigned ms=10000;ms<40000;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.state.remaining_uas==full*70/100+200*200000+
+           150*(full*200/(100u*30000u)));
+    assert(p.discharged_uas==0 && p.state.percent<75);
+    /* 大电流不提前修正；方向和失败清除等待。 */
+    s.ma=-10000;
+    int64_t before=p.state.remaining_uas;
+    for (unsigned ms=40000;ms<60000;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.state.remaining_uas==before+100*2000000LL);
+    s.ma=-1000;
+    sample_at(&p,c,&s,&o,true,60000);
+    sample_at(&p,c,&s,&o,false,69800);
+    before=p.state.remaining_uas;
+    sample_at(&p,c,&s,&o,true,70000);
+    assert(p.state.remaining_uas==before+200000);
+    /* 空电提前修正使用独立真实放电累计，近端点 15 s / 1%。 */
+    soc_manual(&p,c,30,0);
+    s.ma=1000; s.min_mv=c->empty_mv+25; s.max_mv=3300;
+    for (unsigned ms=0;ms<25000;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.discharged_uas==125*200000);
+    assert(p.state.remaining_uas==full*30/100-125*200000-
+           75*(full*200/(100u*15000u)));
+    /* 过欠压同时发生且电压明显异常，既不满也不空，不影响积分。 */
+    soc_manual(&p,c,60,0);
+    s.min_mv=1200; s.max_mv=5400; s.ma=-1000;
+    o.full_trip=o.empty_trip=true;
+    for (unsigned ms=0;ms<=2000;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.state.percent==60 && !p.endpoint && soc_percent(&p,c)==60);
+    /* 断线锁存即使暂时没有清除，恢复正常电压也不能误校准。 */
+    s.min_mv=3200; s.max_mv=3300;
+    sample_at(&p,c,&s,&o,true,2200);
+    assert(p.state.percent==60 && !p.endpoint);
+    /* 实际测到可信欠压后才归零；持续欠压不能反复清零或判满。 */
+    s.min_mv=2400; s.max_mv=3650;
+    sample_at(&p,c,&s,&o,true,2400);
+    assert(!p.state.percent && !p.state.remaining_uas);
+    for (unsigned ms=2600;ms<=4600;ms+=200) sample_at(&p,c,&s,&o,true,ms);
+    assert(p.state.remaining_uas==11*200000 && !p.endpoint);
+}
+
 int main(void)
 {
     Config c;
     config_defaults(&c,16,false);
     voltage_endpoints(&c);
     voltage_edges(&c);
+    early_and_invalid(&c);
     Sample startup={.min_mv=3300,.max_mv=3300,.sum_mv=16*3300};
     assert(soc_estimate(&c,&startup)==35);
     startup.ma=200;
-    assert(soc_estimate(&c,&startup)==35);
+    assert(!soc_ocv_valid(&startup) && soc_estimate(&c,&startup)==50);
     Config nmc;
     config_defaults(&nmc,20,true);
     startup=(Sample){.min_mv=3750,.max_mv=3750,.sum_mv=20*3750};

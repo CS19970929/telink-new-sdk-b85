@@ -19,8 +19,8 @@ typedef struct {
     uint64_t discharged_uas;
     uint32_t soc_id, cycle_id;
     bool initialized, uv_active, was_charging;
-    uint8_t endpoint, pending_endpoint;
-    uint32_t edge_ms, display_ms;
+    uint8_t endpoint, pending_endpoint, early_direction, chase_direction, suspect_trips;
+    uint32_t edge_ms, display_ms, early_ms;
 } Soc;
 
 SocSnapshot soc_snapshot(const Soc *soc,const Config *c);
@@ -29,6 +29,7 @@ void soc_resize(Soc *soc,unsigned previous_capacity,unsigned capacity);
 uint16_t soc_cycles(const Soc *soc,const Config *c);
 uint16_t soc_soh(const Soc *soc,const Config *c);
 void soc_set_cycles(Soc *soc,const Config *c,unsigned cycles);
+bool soc_ocv_valid(const Sample *s);
 unsigned soc_estimate(const Config *c,const Sample *s);
 unsigned soc_percent(const Soc *soc,const Config *c);
 void soc_reset_endpoint(Soc *soc);

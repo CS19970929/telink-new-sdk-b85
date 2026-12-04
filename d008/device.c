@@ -242,7 +242,8 @@ static void service_soc(uint32_t ms)
     if (!candidate.initialized) return;
     bool updated=soc_save_pending;
     if (candidate.soc_id<soc_update_id &&
-        (D008_SOC_UPDATE_PERCENT<=100u || (soc_resting && ms-soc_rest_ms>=SOC_REESTIMATE_REST_MS))) {
+        (D008_SOC_UPDATE_PERCENT<=100u || (soc_resting &&
+         ms-soc_rest_ms>=SOC_REESTIMATE_REST_MS && soc_ocv_valid(&device.sample)))) {
         unsigned estimate=D008_SOC_UPDATE_PERCENT<=100u?D008_SOC_UPDATE_PERCENT:
             soc_estimate(&device.config,&device.sample);
         soc_manual(&candidate,&device.config,estimate,ms);
@@ -576,7 +577,8 @@ WriteResult device_restore(unsigned group,uint32_t ms)
         !device.configured || mode>=SHUTDOWN_SAVE) return WRITE_FAILED;
     if (group==RESET_SOC) {
         if (mode!=SAMPLING || !device.valid) return WRITE_DEFERRED;
-        if (!soc_resting || ms-soc_rest_ms<SOC_REESTIMATE_REST_MS) return WRITE_FAILED;
+        if (!soc_resting || ms-soc_rest_ms<SOC_REESTIMATE_REST_MS ||
+            !soc_ocv_valid(&device.sample)) return WRITE_FAILED;
         return device_set_soc(soc_estimate(&device.config,&device.sample),ms);
     }
     if (group==RESET_CYCLE) return device_set_cycle(0);

@@ -528,13 +528,13 @@ static void defaults_test(bool refresh,bool sleep)
     assert((response[3+37*2]*256u+response[4+37*2])==5120);
 
     if (sleep) {
-        assert(device.soc.state.percent==0);
+        assert(device.soc.state.percent==63); /* 缺失通道是异常电压，不是真实空电。 */
         samples_for(160000);
         assert(device.valid && !power_cut && !drive);
         samples_for(25000);
         run_for(1000);
         assert(power_cut && !drive && shutdown_count==1);
-        puts("PASS 16S -> 23S zero voltage: protection, SOC zero and three-minute shutdown");
+        puts("PASS 16S -> 23S zero voltage: protection, SOC preserved and three-minute shutdown");
         return;
     }
 
@@ -544,7 +544,7 @@ static void defaults_test(bool refresh,bool sleep)
     wired_cells=23;
     run_for(2000);
     assert(device.valid && drive==15 && device.sample.sum_mv==23u*3200u);
-    assert(device.soc.state.percent==0 && device.soc.discharged_uas==saved.discharged_uas); /* 已确认过放直接归零。 */
+    assert(device.soc.state.percent==63 && device.soc.discharged_uas==saved.discharged_uas); /* 装配异常不校准电量。 */
     assert(soc_cycles(&device.soc,&device.config)==8); /* 容量变化后按原合同重新折算等效循环。 */
     uint16_t event=0;
     assert(store_events()==1 && store_event_at(0,&event) && event==0x55ab);
