@@ -1,7 +1,7 @@
 {
   "cells": 23,
   "chemistry": "lfp",
-  "capacity_dah": 200,
+  "capacity_dah": 500,
   "sif": "lishen-extended",
   "refresh_defaults": true
 }
