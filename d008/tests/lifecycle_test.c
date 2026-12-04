@@ -15,7 +15,7 @@ static uint16_t cell_mv=3200;
 static unsigned wired_cells=D008_CELLS;
 static int32_t cc2;
 static bool sample_error, fail_balance_once, fail_profile_once, deny_soc_writes;
-static uint16_t high_cell_mv;
+static uint16_t high_cell_mv, openwire_low_mv, openwire_high_mv;
 static unsigned defer_programs, defer_erases;
 static bool hold_erase;
 static unsigned setup_steps, shutdown_count, flash_writes, dvc_reads;
@@ -110,7 +110,9 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
     } else if (reg>=0x1d && reg<0x4d) {
         for (unsigned i=0;i<n;i+=2) {
             unsigned index=(reg-0x1d+i)/2;
-            unsigned raw=index<wired_cells?(high_cell_mv && index<2?high_cell_mv:cell_mv)*10u:0;
+            unsigned mv=high_cell_mv && index<2?high_cell_mv:cell_mv;
+            if (openwire_low_mv && index<2) mv=index?openwire_high_mv:openwire_low_mv;
+            unsigned raw=index<wired_cells?mv*10u:0;
             data[i]=raw>>8;
             data[i+1]=raw;
         }
@@ -383,6 +385,31 @@ static void sleep_test(const char *name)
         sample_error=false;
         samples_for(20000);
         assert(device.valid && !power_cut);
+        samples_for(400); /* 未测区间暂停，恢复后的首轮重新建立计时依据。 */
+    } else if (!strcmp(name,"sleep-read-error")) {
+        sample_error=true;
+        samples_for(180400);
+        assert(!power_cut && advertising);
+        puts("PASS sleep-read-error: no fabricated low voltage");
+        return;
+    } else if (!strcmp(name,"sleep-openwire") || !strcmp(name,"sleep-openwire-lost")) {
+        openwire_low_mv=1200; openwire_high_mv=5400;
+        samples_for(200);
+        assert(device.valid && device.sample.min_mv==1200 && device.sample.max_mv==5400 && !drive);
+        assert(!(control_third(&device.control)&((1u<<UV)|(1u<<PACK_UV))));
+        if (!strcmp(name,"sleep-openwire-lost")) sample_error=true;
+        samples_for(179800);
+        assert(!power_cut && advertising);
+        samples_for(200);
+    } else if (!strcmp(name,"sleep-stale-charge")) {
+        cell_mv=2400; chip[0]|=CUV; set_current(-1000);
+        samples_for(200);
+        assert(device.valid && (device.sample.fet&CHARGE));
+        samples_for(179800);
+        assert(!power_cut && advertising && (device.sample.fet&CHARGE));
+        sample_error=true;
+        samples_for(1000);
+        assert(!power_cut && advertising);
         samples_for(200);
     } else if (!strcmp(name,"sleep-zero")) {
         /* 已配置的通道读到 0 mV，不得阻止过放保护和三分钟关机。 */

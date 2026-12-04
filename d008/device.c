@@ -638,11 +638,12 @@ static void powerdown(uint32_t ms)
 }
 
 /* 采样只决定本轮数据是否可用，不承担 MOS/均衡写入结果。 */
-static AfeResult read_sample(uint32_t ms,Sample *next)
+static AfeResult read_sample(uint32_t ms,Sample *next,bool *acquired)
 {
     if (mode!=SAMPLING) return AFE_WAIT;
     AfeResult result=afe_sample(&device.config,ms,next);
     if (result!=AFE_OK) return result;
+    *acquired=true; /* 休眠使用实际电压，不受后续输出/告警处理资格限制。 */
     if (next->alarms&IWT) {
         uint8_t remaining;
         if (device.afe_fault && afe_ack(IWT,&remaining) && !(remaining&IWT))
@@ -704,7 +705,8 @@ void device_measure(uint32_t ms)
     if (mode>=SHUTDOWN_SAVE) return;
     Sample next={0};
     Outputs out={0};
-    AfeResult result=read_sample(ms,&next);
+    bool acquired=false;
+    AfeResult result=read_sample(ms,&next,&acquired);
     bool sampled=result==AFE_OK;
     bool previous_valid=d->valid;
 
@@ -733,8 +735,12 @@ void device_measure(uint32_t ms)
         control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
 
     uint16_t active=control_third(&d->control);
-    bool shutdown_due=sleep_update(&sleep_state,&d->config,&d->sample,sampled,
-                            (active&((1u<<UV)|(1u<<PACK_UV)))!=0);
+    /* 仅本地休眠副本：真实电压独立于 SOC/输出资格。
+     * 总线静默或输出不可信时不能继续声称充电 MOS 已开启。 */
+    if (sampled) next.alarms=d->sample.alarms;
+    next.fet=sampled && mode==SAMPLING?d->sample.fet:0;
+    bool shutdown_due=sleep_update(&sleep_state,&d->config,acquired?&next:NULL,
+                            (active&((1u<<UV)|(1u<<PACK_UV)))!=0,ms);
     if (d->afe_fault || d->control.temp_fault) active|=1u<<13;
     if (d->storage_fault) active|=1u<<14;
     history_observe(active,ms);
