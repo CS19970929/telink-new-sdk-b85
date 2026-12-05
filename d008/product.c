@@ -43,13 +43,17 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     /* 工程候选按当前装配合同取值。快保护还需分流标定、Vgs 和 SOA 验收。 */
     memset(c, 0, sizeof(*c));
     c->cells = cells; c->nmc = nmc; c->capacity_dah = D008_CAPACITY_DAH;
-    c->full_mv = nmc ? 4180 : 3550; c->empty_mv = nmc ? 3100 : 2850;
-    c->sw[OV] = (Limit){nmc ? 4200 : 3500, nmc ? 4200 : 3600, nmc ? 4200 : 3650, nmc ? 4100 : 3550, 1000};
-    c->sw[UV] = (Limit){nmc ? 3200 : 3000, nmc ? 3100 : 2900, nmc ? 3000 : 2500, nmc ? 3100 : 2900, 1000};
+    c->full_mv = nmc ? 4180 : 3550; c->empty_mv = nmc ? 3000 : 2850;
+    c->sw[OV] = (Limit){nmc ? 4200 : 3500, nmc ? 4200 : 3600, nmc ? 4250 : 3650, nmc ? 4150 : 3550, 1000};
+    c->sw[UV] = (Limit){nmc ? 3000 : 3000, nmc ? 2900 : 2900, nmc ? 2800 : 2500, nmc ? 3000 : 2900, 1000};
     c->sw[PACK_OV] = (Limit){cells*c->sw[OV].alarm1/10, cells*c->sw[OV].alarm2/10, cells*c->sw[OV].trip/10, cells*(nmc ? 4100 : 3500)/10, 1000};
     c->sw[PACK_UV] = (Limit){cells*c->sw[UV].alarm1/10, cells*c->sw[UV].alarm2/10, cells*c->sw[UV].trip/10, cells*(nmc ? 3100 : 3000)/10, 1000};
     c->sw[CHARGE_OC] = (Limit){300, 350, 400, 10, 100};
+#if 0
     c->sw[DISCHARGE_OC] = (Limit){1000, 1100, 1200, 10, 500};
+#else
+    c->sw[DISCHARGE_OC] = (Limit){700, 750, 800, 10, 500};
+#endif
     c->sw[CHARGE_HOT] = (Limit){800, 900, 950, 800, 1000};
     c->sw[CHARGE_COLD] = (Limit){450, 430, 400, 430, 1000};
     c->sw[DISCHARGE_HOT] = (Limit){900, 1000, 1050, 900, 1000};
@@ -57,10 +61,10 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     c->sw[MOS_HOT] = (Limit){1150, 1250, 1350, 1200, 1000};
     c->sw[CELL_DELTA] = (Limit){600, 800, 1000, 800, 1000};
     c->sw[SOC_LOW] = (Limit){20,10,5,11,1000};
-    c->hw_ov_mv = nmc ? 4200 : 3750; c->hw_uv_mv = nmc ? 3000 : 2500;
+    c->hw_ov_mv = nmc ? 4260 : 3760; c->hw_uv_mv = nmc ? 2600 : 2500;
     c->hw_ov_ms = c->hw_uv_ms = 1000;
-    c->hw_ov_release_mv = nmc ? 4100 : 3550;
-    c->hw_uv_release_mv = nmc ? 3100 : 2900;
+    c->hw_ov_release_mv = nmc ? 4150 : 3550;
+    c->hw_uv_release_mv = nmc ? 2700 : 2600;
     c->hw_ov_release_ms = c->hw_uv_release_ms = 1000;
     c->hw_d1_a10 = 1500; c->hw_c1_a10 = 600;
     c->hw_d2_a10 = 3000; c->hw_c2_a10 = 800;
