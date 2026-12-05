@@ -49,7 +49,7 @@ void config_defaults(Config *c, unsigned cells, bool nmc)
     c->sw[PACK_OV] = (Limit){cells*c->sw[OV].alarm1/10, cells*c->sw[OV].alarm2/10, cells*c->sw[OV].trip/10, cells*(nmc ? 4100 : 3500)/10, 1000};
     c->sw[PACK_UV] = (Limit){cells*c->sw[UV].alarm1/10, cells*c->sw[UV].alarm2/10, cells*c->sw[UV].trip/10, cells*(nmc ? 3100 : 3000)/10, 1000};
     c->sw[CHARGE_OC] = (Limit){300, 350, 400, 10, 100};
-#if 0
+#if 1
     c->sw[DISCHARGE_OC] = (Limit){1000, 1100, 1200, 10, 500};
 #else
     c->sw[DISCHARGE_OC] = (Limit){700, 750, 800, 10, 500};
