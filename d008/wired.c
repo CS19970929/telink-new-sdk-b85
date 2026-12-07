@@ -253,7 +253,6 @@ void wired_poll(uint32_t ms)
     else if (identity_count) type=SIF_A133_SERIAL;
     else if (ms-last_cell_ms>=A133_CELL_INTERVAL_MS || !last_cell_ms) type=SIF_A133_CELLS;
     unsigned size=sif_frame(&device,D008_LISHEN,type,wave);
-    last_frame_ms=ms;
     if (!size) {
         frame_due=clock_time()+SIF_IDLE_TICKS;
         return;

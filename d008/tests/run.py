@@ -9,6 +9,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 LIFECYCLE_UNITS = ["device", "store", "product", "history", "control", "soc", "meter", "sleep", "registers", "rtu", "afe"]
 CASES = {
+    # 先执行一线通专项，避免其他模块已有失败掩盖通信回归。
+    "lishen": ["sif", "soc"], "lishen_extended": ["sif", "soc"], "wire": ["sif", "soc"],
+    "a133": ["sif", "soc"],
     "meter": ["meter"], "soc": ["soc", "meter", "product"], "control": ["control", "product"],
     "sleep": ["sleep", "product"],
     "dvc_profile": ["afe", "product"], "dvc_profile_200": ["afe", "product"],
@@ -18,8 +21,7 @@ CASES = {
     "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
     "lifecycle_dirty_refresh": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],
-    "lishen": ["sif", "soc"], "lishen_extended": ["sif", "soc"], "wire": ["sif", "soc"],
-    "a133": ["sif", "soc"], "radio": ["product"],
+    "radio": ["product"],
 }
 LIFECYCLE_SCENARIOS = (
     (), ("cold-init",), ("legacy-factory-restart",), ("retired-factory-command",), ("shutdown-io",), ("protection",), ("output-storage",),
@@ -36,7 +38,8 @@ def main():
     env = os.environ.copy()
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="d008-host-") as out:
-        for name, units in CASES.items():
+        for name in sys.argv[1:] or CASES:
+            units = CASES[name]
             case = "lifecycle" if name.startswith("lifecycle") else {"lishen_extended": "lishen", "afe_zero_enabled": "afe", "dvc_profile_200": "dvc_profile"}.get(name, name)
             exe = Path(out) / (name + (".exe" if os.name == "nt" else ""))
             sdk_mock = ["-I", str(ROOT / "tests" / "dvc_sdk")] if name == "dvc_bus" else []
