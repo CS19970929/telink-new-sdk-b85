@@ -19,6 +19,42 @@ static uint8_t fault_code(const Device *d)
     if ((f&(1u<<DISCHARGE_OC)) || (a&(OCD|SCD))) return SIF_FAULT_DISCHARGE_OC;
     return SIF_FAULT_NONE;
 }
+/* A.4：已有保护优先，再异常报警、预警。只映射状态，不改变保护动作。
+ * 二级软件报警不等同于一级过流保护，不能仅凭报警上报 DOC1P。 */
+static uint8_t a133_fault_code(const Device *d)
+{
+    uint8_t code=fault_code(d);
+    if (code) return code;
+    const unsigned warning=d->control.alarm[0], alarm=d->control.alarm[1];
+    if ((warning|alarm)&(1u<<DISCHARGE_OC)) code=0x22;
+    if ((warning|alarm)&(1u<<CHARGE_COLD)) code=0x23;
+    if (warning&(1u<<CHARGE_HOT)) code=0x24;
+    if (warning&(1u<<DISCHARGE_HOT)) code=0x25;
+    if ((warning|alarm)&((1u<<UV)|(1u<<PACK_UV))) code=0x26;
+    if ((warning|alarm)&((1u<<OV)|(1u<<PACK_OV))) code=0x27;
+    if ((warning|alarm)&(1u<<CHARGE_OC)) code=0x28;
+    if ((warning|alarm)&(1u<<DISCHARGE_COLD)) code=0x29;
+    if (alarm&(1u<<CHARGE_HOT)) code=0x14;
+    if (alarm&(1u<<DISCHARGE_HOT)) code=0x15;
+    return code;
+}
+static unsigned a133_temperature(bool valid,unsigned x10)
+{
+    return valid && x10<=1900u ? x10/10u : UINT8_MAX;
+}
+static unsigned a133_voltage(bool valid,unsigned mv)
+{
+    return valid && mv<=1000000u ? mv/100u : UINT16_MAX;
+}
+static unsigned a133_extreme(bool valid,unsigned mv)
+{
+    return valid && mv && mv<=10000u ? mv : UINT16_MAX;
+}
+static unsigned a133_index(bool valid,unsigned mv,unsigned index,unsigned cells)
+{
+    return a133_extreme(valid,mv)!=UINT16_MAX && index<cells && index<25u ?
+           index+1u : UINT8_MAX;
+}
 unsigned sif_frame(const Device *d,bool lishen,uint8_t type,uint8_t *p)
 {
     const Sample *s=&d->sample;
@@ -49,20 +85,33 @@ unsigned sif_frame(const Device *d,bool lishen,uint8_t type,uint8_t *p)
 #endif
         n=6;
     } else if (type==SIF_A133_STARTUP) {
-        p[0]=SIF_A133_STARTUP; p[1]=SIF_A133_VERSION; p[4]=d->config.nmc?3:1; le(p+7,d->config.capacity_dah);
-        p[9]=soc; le(p+10,ok?s->sum_mv/100:UINT16_MAX); le(p+12,current);
-        p[14]=ok && bat_bad!=bat_mask?hot/10:UINT8_MAX; p[15]=ok && bat_bad!=bat_mask?cold/10:UINT8_MAX; p[16]=ok && !(s->temp_faults&(1u<<NTC_MOS))?s->temp_x10[NTC_MOS]/10:UINT8_MAX;
-        p[17]=fault_code(d); p[18]=status; n=20;
+        p[0]=SIF_A133_STARTUP; p[1]=SIF_A133_VERSION; p[4]=d->config.nmc?3:1;
+        le(p+7,d->config.capacity_dah && d->config.capacity_dah<=10000u ? d->config.capacity_dah : UINT16_MAX);
+        p[9]=soc; le(p+10,a133_voltage(ok,s->sum_mv)); le(p+12,current);
+        p[14]=a133_temperature(ok && bat_bad!=bat_mask,hot);
+        p[15]=a133_temperature(ok && bat_bad!=bat_mask,cold);
+        p[16]=a133_temperature(ok && !(s->temp_faults&(1u<<NTC_MOS)),s->temp_x10[NTC_MOS]);
+        p[17]=a133_fault_code(d); p[18]=status; n=20;
     } else if (type==SIF_A133_STATUS) {
         p[0]=type; p[1]=SIF_A133_VERSION; p[2]=29; p[3]=soc;
-        le(p+4,ok?s->sum_mv/100:UINT16_MAX); le(p+6,current);
-        p[8]=ok && bat_bad!=bat_mask?hot/10:UINT8_MAX; p[9]=ok && bat_bad!=bat_mask?cold/10:UINT8_MAX; p[10]=ok && !(s->temp_faults&(1u<<NTC_MOS))?s->temp_x10[NTC_MOS]/10:UINT8_MAX;
-        p[11]=fault_code(d); p[12]=status; le(p+16,ok?s->max_mv:UINT16_MAX); le(p+18,ok?s->min_mv:UINT16_MAX);
-        p[20]=ok?s->max_index+1:UINT8_MAX; p[21]=ok?s->min_index+1:UINT8_MAX; p[27]=0; n=33;
+        le(p+4,a133_voltage(ok,s->sum_mv)); le(p+6,current);
+        p[8]=a133_temperature(ok && bat_bad!=bat_mask,hot);
+        p[9]=a133_temperature(ok && bat_bad!=bat_mask,cold);
+        p[10]=a133_temperature(ok && !(s->temp_faults&(1u<<NTC_MOS)),s->temp_x10[NTC_MOS]);
+        p[11]=a133_fault_code(d);
+        /* 静置没有协议定义；保留旧版 FF 缺测约定，不宣称请求应答或互认。 */
+        p[12]=status;
+        unsigned cycles=soc_cycles(&d->soc,&d->config);
+        le(p+14,cycles<=60000u?cycles:UINT16_MAX);
+        le(p+16,a133_extreme(ok,s->max_mv)); le(p+18,a133_extreme(ok,s->min_mv));
+        p[20]=a133_index(ok,s->max_mv,s->max_index,d->config.cells);
+        p[21]=a133_index(ok,s->min_mv,s->min_index,d->config.cells);
+        /* 客户专属算法未提供：BMS 加密状态、充电协商及结果保留缺测。 */
+        p[27]=0; n=33;
     } else if (type==SIF_A133_CELLS) {
         if (d->config.cells<4 || d->config.cells>24) return 0;
         p[0]=type; p[1]=SIF_A133_VERSION; p[2]=2*d->config.cells;
-        for (unsigned i=0;i<d->config.cells;++i) le(p+3+2*i,ok && s->mv[i]!=NO_CELL?s->mv[i]:UINT16_MAX);
+        for (unsigned i=0;i<d->config.cells;++i) le(p+3+2*i,ok && s->mv[i]<=60000u?s->mv[i]:UINT16_MAX);
         n=4+p[2];
     } else if (type==SIF_A133_SERIAL) {
         unsigned size=0; bool visible=false;

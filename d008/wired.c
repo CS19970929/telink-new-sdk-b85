@@ -17,21 +17,21 @@ static volatile bool uart_mode,rx_ready,transmitting;
 static volatile unsigned edges;
 static volatile uint32_t first_edge;
 static bool high_seen,pad_armed;
-static uint32_t last_uart_ms,last_frame_ms,last_cell_ms, uart_tx_ms;
+static uint32_t last_uart_ms,last_cell_ms, uart_tx_ms;
 static uint8_t uart_stream[512];
 static unsigned uart_size;
 static bool uart_waiting;
 enum { UART_FRAME_MAX=RTU_MAX_ADU, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
 static volatile uint32_t frame_due;
 /* System Timer 16 MHz；波形每次 IRQ 为 0.5 ms。 */
-enum { LISHEN_IDLE_TICKS=16000000, SIF_HALF_MS_TICKS=8000,
+enum { SIF_IDLE_TICKS=16000000, SIF_HALF_MS_TICKS=8000,
        UART_ENTRY_EDGE_WINDOW_TICKS=40000, UART_ENTRY_EDGES=3,
-       A133_FRAME_INTERVAL_MS=50, A133_CELL_INTERVAL_MS=60000,
+       A133_CELL_INTERVAL_MS=60000,
        A133_STARTUP_FRAMES=3, A133_FIRST_SERIAL_FRAMES=3 };
 enum { LS_SYNC_TICKS=128, LS_SYNC_LOW=124, LS_BIT_TICKS=12,
        LS_ONE_LOW=4, LS_ZERO_LOW=8, LS_TAIL_TICKS=54, LS_TAIL_LOW=50,
        A133_SYNC_TICKS=22, A133_SYNC_LOW=20, A133_BIT_TICKS=4,
-       A133_ONE_LOW=1, A133_ZERO_LOW=3, A133_TAIL_TICKS=10, A133_TAIL_LOW=10 };
+       A133_ONE_LOW=1, A133_ZERO_LOW=3, A133_TAIL_TICKS=11, A133_TAIL_LOW=10 };
 static unsigned startup,identity_count;
 static uint8_t wave[SIF_FRAME_MAX];
 static volatile unsigned wave_size,position,phase_ticks;
@@ -92,8 +92,8 @@ _attribute_ram_code_ static void wave_irq(void)
         phase_ticks=0;
         if (++position>wave_size*8+1) {
             stop_timer(); gpio_write(TX,1);
-            if (D008_LISHEN) frame_due=clock_time()+LISHEN_IDLE_TICKS;
-            else gpio_set_output_en(TX,0);
+            /* A1.3.3 停止低电平满 5 ms 后才拉高；两种协议均保持帧间输出。 */
+            frame_due=clock_time()+SIF_IDLE_TICKS;
         }
     }
 }
@@ -126,9 +126,10 @@ bool wired_reply_pending(void) {return uart_mode && uart_tx_is_busy();}
 void wired_pause_frame(void)
 {
     u8 irq=irq_disable();
-    if (transmitting) {
+    if (!uart_mode && (transmitting || (!D008_LISHEN && high_seen))) {
         stop_timer(); gpio_write(TX,1); gpio_set_output_en(TX,0);
         high_seen=false;
+        if (!D008_LISHEN) {startup=A133_STARTUP_FRAMES; identity_count=0;}
     }
     irq_restore(irq);
 }
@@ -239,13 +240,14 @@ void wired_poll(uint32_t ms)
         if (high_seen) gpio_set_output_en(TX,0);
         high_seen=false; startup=A133_STARTUP_FRAMES; identity_count=0; return;
     }
+    /* A133 接入资格期间的下降沿也重新开始等待，不跨过 UART 活动/毛刺。 */
+    if (!D008_LISHEN && count && startup==A133_STARTUP_FRAMES) high_seen=false;
     if (!high_seen) {
-        high_seen=true; last_frame_ms=ms;
-        frame_due=clock_time()+LISHEN_IDLE_TICKS;
+        high_seen=true;
+        frame_due=clock_time()+SIF_IDLE_TICKS;
     }
-    if (D008_LISHEN) {
-        if ((int32_t)(clock_time()-frame_due)<0) return;
-    } else if (ms-last_frame_ms<A133_FRAME_INTERVAL_MS) return;
+    /* 接入后及每帧结束后等待 1 s，兼容已经实测的旧版 A133 时序。 */
+    if ((int32_t)(clock_time()-frame_due)<0) return;
     uint8_t type=SIF_A133_STATUS;
     if (startup) type=SIF_A133_STARTUP;
     else if (identity_count) type=SIF_A133_SERIAL;
@@ -253,7 +255,7 @@ void wired_poll(uint32_t ms)
     unsigned size=sif_frame(&device,D008_LISHEN,type,wave);
     last_frame_ms=ms;
     if (!size) {
-        if (D008_LISHEN) frame_due=clock_time()+LISHEN_IDLE_TICKS;
+        frame_due=clock_time()+SIF_IDLE_TICKS;
         return;
     }
     if (type==SIF_A133_STARTUP && !--startup) last_cell_ms=0;
