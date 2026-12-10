@@ -6,26 +6,34 @@
 #include "stack/ble/ble.h"
 #endif
 #include "registers.h"
+#ifndef D008_ENABLE_UART_MODE
+#define D008_ENABLE_UART_MODE 0
+#endif
 #include "link.h"
 #include "sif.h"
 
 enum { RX=GPIO_PC3, TX=GPIO_PC2 };
+#if D008_ENABLE_UART_MODE
 typedef struct {uint32_t size; uint8_t data[268];} DmaPacket;
 static DmaPacket rx __attribute__((aligned(4))), tx __attribute__((aligned(4)));
 static RtuSession session;
-static volatile bool uart_mode,rx_ready,transmitting;
+static volatile bool uart_mode,rx_ready;
 static volatile unsigned edges;
 static volatile uint32_t first_edge;
+#endif
+static volatile bool transmitting;
 static bool high_seen,pad_armed;
-static uint32_t last_uart_ms,last_cell_ms, uart_tx_ms;
+#if D008_ENABLE_UART_MODE
+static uint32_t last_uart_ms, uart_tx_ms;
 static uint8_t uart_stream[512];
 static unsigned uart_size;
 static bool uart_waiting;
 enum { UART_FRAME_MAX=RTU_MAX_ADU, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
+#endif
+static uint32_t last_cell_ms;
 static volatile uint32_t frame_due;
 /* System Timer 16 MHz；波形每次 IRQ 为 0.5 ms。 */
 enum { SIF_IDLE_TICKS=16000000, SIF_HALF_MS_TICKS=8000,
-       UART_ENTRY_EDGE_WINDOW_TICKS=40000, UART_ENTRY_EDGES=3,
        A133_CELL_INTERVAL_MS=60000,
        A133_STARTUP_FRAMES=3, A133_FIRST_SERIAL_FRAMES=3 };
 enum { LS_SYNC_TICKS=128, LS_SYNC_LOW=124, LS_BIT_TICKS=12,
@@ -45,24 +53,34 @@ void wired_stop(void)
 {
     u8 irq=irq_disable();
     stop_timer(); gpio_en_interrupt_risc0(RX,0);
+#if D008_ENABLE_UART_MODE
     dma_chn_irq_enable(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX,0);
     dma_chn_enable(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX,0);
     uart_dma_enable(0,0); uart_irq_enable(0,0);
     dma_chn_irq_status_clr(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX);
+#endif
     cpu_set_gpio_wakeup(RX,Level_High,0); pad_armed=false;
     gpio_set_func(TX,AS_GPIO); gpio_set_output_en(TX,0); gpio_write(TX,0);
+#if D008_ENABLE_UART_MODE
     uart_mode=rx_ready=false; edges=0;
     uart_size=0; uart_waiting=false;
+#endif
     irq_restore(irq);
 }
 void wired_init(void)
 {
-    wired_stop(); rtu_reset(&session);
+    wired_stop();
+#if D008_ENABLE_UART_MODE
+    rtu_reset(&session);
+#endif
     gpio_set_func(RX,AS_GPIO); gpio_set_input_en(RX,1); gpio_set_output_en(RX,0);
     gpio_setup_up_down_resistor(RX,PM_PIN_PULLDOWN_100K);
+#if D008_ENABLE_UART_MODE
     gpio_set_interrupt_risc0(RX,POL_FALLING); gpio_en_interrupt_risc0(RX,1);
+#endif
     high_seen=false; startup=A133_STARTUP_FRAMES; identity_count=0;
 }
+#if D008_ENABLE_UART_MODE
 static void uart_enter(uint32_t ms)
 {
     u8 irq=irq_disable(); stop_timer(); gpio_en_interrupt_risc0(RX,0);
@@ -74,6 +92,7 @@ static void uart_enter(uint32_t ms)
     irq_set_mask(FLD_IRQ_DMA_EN); rx_ready=false; uart_mode=true; last_uart_ms=uart_tx_ms=ms;
     irq_restore(irq);
 }
+#endif
 /* 第 0 段为同步，剩余位置每次只处理一个位的一个半毫秒电平。 */
 _attribute_ram_code_ static void wave_irq(void)
 {
@@ -99,16 +118,19 @@ _attribute_ram_code_ static void wave_irq(void)
 }
 _attribute_ram_code_ void wired_irq(void)
 {
+#if D008_ENABLE_UART_MODE
     if (reg_irq_src&FLD_IRQ_GPIO_RISC0_EN) {
         reg_irq_src=FLD_IRQ_GPIO_RISC0_EN;
         uint32_t now=clock_time();
         if (!edges || now-first_edge>UART_ENTRY_EDGE_WINDOW_TICKS) {edges=0; first_edge=now;}
         if (++edges>=UART_ENTRY_EDGES) gpio_en_interrupt_risc0(RX,0);
     }
+#endif
     if (reg_tmr_sta&FLD_TMR_STA_TMR0) {
         reg_tmr_sta=FLD_TMR_STA_TMR0;
         if (transmitting) wave_irq();
     }
+#if D008_ENABLE_UART_MODE
     if (uart_mode) {
         u8 flags=dma_chn_irq_status_get();
         if (flags&FLD_DMA_CHN_UART_RX) {
@@ -116,17 +138,29 @@ _attribute_ram_code_ void wired_irq(void)
         }
         dma_chn_irq_status_clr(flags&(FLD_DMA_CHN_UART_RX|FLD_DMA_CHN_UART_TX));
     }
+#endif
 }
 static bool line_present(void)
 {
     return gpio_read(RX)!=0;
 }
 bool wired_transmitting(void) {return transmitting;}
-bool wired_reply_pending(void) {return uart_mode && uart_tx_is_busy();}
+bool wired_reply_pending(void)
+{
+#if D008_ENABLE_UART_MODE
+    return uart_mode && uart_tx_is_busy();
+#else
+    return false;
+#endif
+}
 void wired_pause_frame(void)
 {
     u8 irq=irq_disable();
+#if D008_ENABLE_UART_MODE
     if (!uart_mode && (transmitting || (!D008_LISHEN && high_seen))) {
+#else
+    if (transmitting || (!D008_LISHEN && high_seen)) {
+#endif
         stop_timer(); gpio_write(TX,1); gpio_set_output_en(TX,0);
         high_seen=false;
         if (!D008_LISHEN) {startup=A133_STARTUP_FRAMES; identity_count=0;}
@@ -136,13 +170,22 @@ void wired_pause_frame(void)
 
 bool wired_busy(void)
 {
+#if D008_ENABLE_UART_MODE
     return uart_mode || transmitting || edges ||
         (D008_LISHEN ? high_seen!=line_present() : gpio_read(RX)!=0);
+#else
+    return transmitting || (D008_LISHEN ? high_seen!=line_present() : gpio_read(RX)!=0);
+#endif
 }
 uint32_t wired_wakeup(uint32_t sample_tick)
 {
+#if D008_ENABLE_UART_MODE
     if (D008_LISHEN && high_seen && !transmitting && !uart_mode &&
         (int32_t)(frame_due-sample_tick)<0) return frame_due;
+#else
+    if (D008_LISHEN && high_seen && !transmitting &&
+        (int32_t)(frame_due-sample_tick)<0) return frame_due;
+#endif
     return sample_tick;
 }
 void wired_cancel_suspend(void)
@@ -164,6 +207,7 @@ bool wired_prepare_suspend(void)
     return true;
 }
 
+#if D008_ENABLE_UART_MODE
 /* DMA 可能在 RTU 尾部前报告短空窗，也可能带回多条请求。 */
 static unsigned uart_frame_size(const uint8_t *p,unsigned n)
 {
@@ -223,9 +267,12 @@ static void uart_poll(uint32_t ms)
     if (ms-last_uart_ms>=UART_IDLE_MS && !rx_ready) wired_init();
 }
 
+#endif
+
 void wired_poll(uint32_t ms)
 {
     wired_cancel_suspend();
+#if D008_ENABLE_UART_MODE
     if (uart_mode) {
         uart_poll(ms);
         return;
@@ -235,13 +282,16 @@ void wired_poll(uint32_t ms)
     if (count && count<UART_ENTRY_EDGES && clock_time()-first_edge>UART_ENTRY_EDGE_WINDOW_TICKS) edges=0;
     irq_restore(irq);
     if (count>=UART_ENTRY_EDGES) {uart_enter(ms);return;}
+#endif
     if (transmitting || update_active() || update_preparing()) return;
     if (!line_present()) {
         if (high_seen) gpio_set_output_en(TX,0);
         high_seen=false; startup=A133_STARTUP_FRAMES; identity_count=0; return;
     }
     /* A133 接入资格期间的下降沿也重新开始等待，不跨过 UART 活动/毛刺。 */
+#if D008_ENABLE_UART_MODE
     if (!D008_LISHEN && count && startup==A133_STARTUP_FRAMES) high_seen=false;
+#endif
     if (!high_seen) {
         high_seen=true;
         frame_due=clock_time()+SIF_IDLE_TICKS;
