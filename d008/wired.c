@@ -272,13 +272,14 @@ static void uart_poll(uint32_t ms)
 
 void wired_poll(uint32_t ms)
 {
+    u8 irq;
     wired_cancel_suspend();
 #if D008_ENABLE_UART_MODE
     if (uart_mode) {
         uart_poll(ms);
         return;
     }
-    u8 irq=irq_disable();
+    irq=irq_disable();
     unsigned count=edges;
     if (count && count<UART_ENTRY_EDGES && clock_time()-first_edge>UART_ENTRY_EDGE_WINDOW_TICKS) edges=0;
     irq_restore(irq);
