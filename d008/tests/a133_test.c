@@ -1,3 +1,4 @@
+#define D008_ENABLE_UART_MODE 1
 #define D008_LISHEN 0
 #define D008_WIRED_HOST 1
 #include "../wired.c"
