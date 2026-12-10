@@ -2,6 +2,11 @@
 
 /* 编译 SDK 驱动时同时生效，避免通用 EVK 的 GPIO 初值。 */
 #define BOARD_SELECT 0xD008
+
+/* 1: allow automatic one-wire/UART switching; 0: one-wire only. */
+#ifndef D008_ENABLE_UART_MODE
+#define D008_ENABLE_UART_MODE 0
+#endif
 #define CLOCK_SYS_CLOCK_HZ 16000000
 #define BLE_APP_PM_ENABLE 1
 #define PM_DEEPSLEEP_RETENTION_ENABLE 0
