@@ -5,6 +5,7 @@
 #include "drivers.h"
 #include "stack/ble/ble.h"
 #endif
+#include "board.h"
 #include "registers.h"
 #ifndef D008_ENABLE_UART_MODE
 #define D008_ENABLE_UART_MODE 0
