@@ -143,6 +143,11 @@ public sealed partial class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == FirmwarePickerRequest && resultCode != Result.Ok)
+        {
+            OnServiceFirmwarePickerCanceled();
+            return;
+        }
         if(resultCode!=Result.Ok)return;
         if(requestCode==ServiceQuickQrRequest){_ = HandleServiceQuickQrResultAsync(data);return;}
         if(requestCode==ServiceBatchQrAddRequest){_ = HandleBatchQrAddResultAsync(data);return;}

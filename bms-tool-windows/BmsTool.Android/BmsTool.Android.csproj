@@ -7,6 +7,8 @@
     <BmsAppEdition Condition="'$(BmsAppEdition)' == ''">Internal</BmsAppEdition>
     <ApplicationVersion>25</ApplicationVersion>
     <ApplicationDisplayVersion>0.9.10</ApplicationDisplayVersion>
+    <ApplicationVersion Condition="'$(BmsAppEdition)' == 'ServiceQuick'">26</ApplicationVersion>
+    <ApplicationDisplayVersion Condition="'$(BmsAppEdition)' == 'ServiceQuick'">0.9.11</ApplicationDisplayVersion>
     <RuntimeIdentifiers>android-arm;android-arm64;android-x86;android-x64</RuntimeIdentifiers>
     <SupportedOSPlatformVersion>23</SupportedOSPlatformVersion>
     <AndroidUseLatestPlatformSdk>true</AndroidUseLatestPlatformSdk>

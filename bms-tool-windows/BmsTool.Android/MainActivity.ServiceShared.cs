@@ -127,6 +127,11 @@ public sealed partial class MainActivity
         StartActivityForResult(new Intent(this, typeof(QrScanActivity)), requestCode);
     }
 
+    private void OnServiceFirmwarePickerCanceled()
+    {
+        if (AppEdition.IsServiceQuick) OnQuickFirmwarePickerCanceled();
+    }
+
     private void CancelServiceOperations()
     {
         try { _quickCts?.Cancel(); } catch (ObjectDisposedException) { }

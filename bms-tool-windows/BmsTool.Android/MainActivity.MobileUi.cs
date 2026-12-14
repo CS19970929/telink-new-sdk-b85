@@ -80,7 +80,11 @@ public sealed partial class MainActivity
             int destination = destinations[i];
             _navDestinations.Add(destination);
             var button = MobileButton(names[i]);
-            button.Click += (_, _) => ShowPage(destination);
+            button.Click += (_, _) =>
+            {
+                ShowPage(destination);
+                if (destination == LogsPage && AppEdition.IsServiceQuick) RefreshQuickOtaRecords();
+            };
             _navButtons.Add(button);
             var lp = new LinearLayout.LayoutParams(0, Dp(50), 1);
             lp.SetMargins(Dp(3), 0, Dp(3), 0);
@@ -264,6 +268,7 @@ public sealed partial class MainActivity
     private View BuildMobileLogPage()
     {
         var page = Page();
+        if (AppEdition.IsServiceQuick) BuildQuickOtaRecordsSection(page);
         BuildBatteryLogControls(page);
         page.AddView(SectionTitle("设备事件"));
         page.AddView(ActionButton("读取设备事件", ReadEventsAsync));

@@ -611,6 +611,7 @@ public sealed partial class MainActivity
     private async Task ImportFirmwareAsync(global::Android.Net.Uri uri)
     {
         string? target = null;
+        bool importedValid = false;
         try
         {
             string name = ReadDisplayName(uri) ?? $"firmware-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.bin";
@@ -641,6 +642,7 @@ public sealed partial class MainActivity
             {
                 FirmwareImage image = FirmwareImage.LoadForBluetoothUpgrade(target);
                 UpgradeStatus($"固件已就绪：{image.FileName}\n{image.ImageSize:N0} 字节");
+                importedValid = true;
             }
             catch (Exception ex) { SetStatus("固件已导入，但 OTA 预检不通过：" + ex.Message, true); }
         }
@@ -653,6 +655,8 @@ public sealed partial class MainActivity
             }
             SetStatus("导入固件失败：" + ex.Message, true);
         }
+        if (AppEdition.IsServiceQuick)
+            RunOnUiThread(() => OnQuickFirmwareImported(importedValid));
     }
 
     private string? ReadDisplayName(global::Android.Net.Uri uri)

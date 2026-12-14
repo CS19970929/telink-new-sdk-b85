@@ -1,8 +1,10 @@
+using Android.App;
 using Android.Content;
 using Android.Graphics;
 using Android.Views;
 using Android.Widget;
 using BmsTool.Windows;
+using System.Security.Cryptography;
 using System.Text;
 using Path = System.IO.Path;
 
@@ -14,6 +16,7 @@ public sealed partial class MainActivity
     private const int QuickOtaPage = 9, QuickScanPage = 10;
 
     private enum QuickStage { Idle, Preparing, Confirm, Upgrading, Success, Failed }
+    private enum QuickFirmwarePendingAction { None, Qr, Scan }
 
     private QuickStage _quickStage;
     private string? _quickMac, _quickName;
@@ -28,7 +31,10 @@ public sealed partial class MainActivity
     private TextView? _quickInfoView, _quickMessageView, _quickProgressDetail, _quickScanStatus;
     private ProgressBar? _quickProgressBar;
     private LinearLayout? _quickScanResults;
-    private Button? _quickPrimaryButton, _quickSecondaryButton;
+    private Button? _quickPrimaryButton, _quickSecondaryButton, _quickScanNextButton;
+    private QuickFirmwarePendingAction _quickPendingFirmwareAction;
+    private TextView? _quickHistorySummary;
+    private LinearLayout? _quickHistoryRows;
 
     private View BuildQuickMaintenanceCard()
     {
@@ -39,13 +45,16 @@ public sealed partial class MainActivity
         card.AddView(_quickFirmwareCardView);
         _quickFirmwareStatusView = Note("请选择 BIN 或 YMODEM 升级包（自动预检）");
         card.AddView(_quickFirmwareStatusView);
-        card.AddView(ActionButton("选择 / 更换固件", PickFirmware, false));
+        var firmwareActions = Row();
+        AddEqual(firmwareActions, ActionButton("选择 / 更换固件", PickFirmware, false));
+        AddEqual(firmwareActions, ActionButton("从收件箱选择", ShowQuickFirmwareInboxAsync, false));
+        card.AddView(firmwareActions);
         var quickQrButton = ActionButton("扫码连接并升级", StartServiceQuickQrAsync, false);
         StyleSelection(quickQrButton, true);
         card.AddView(quickQrButton);
         var quickScanButton = ActionButton("扫描附近设备并升级", StartServiceQuickScanAsync, false);
         card.AddView(quickScanButton);
-        card.AddView(Note("识别到目标后先显示设备与固件确认页；升级期间请保持供电和蓝牙连接。"));
+        card.AddView(Note("识别到目标后先显示设备与固件确认页；升级期间请保持 App 在前台、屏幕常亮和蓝牙连接。"));
         RefreshQuickFirmwareUi();
         return card;
     }
@@ -75,7 +84,7 @@ public sealed partial class MainActivity
     private Task StartServiceQuickQrAsync()
     {
         if (_uiBusy || _quickStage is QuickStage.Preparing or QuickStage.Upgrading) return Task.CompletedTask;
-        if (!TryGetServiceFirmware(out _, out string error)) { SetStatus(error, true); return Task.CompletedTask; }
+        if (!EnsureQuickFirmwareForAction(QuickFirmwarePendingAction.Qr)) return Task.CompletedTask;
         StartServiceQrScan(ServiceQuickQrRequest);
         return Task.CompletedTask;
     }
@@ -83,10 +92,84 @@ public sealed partial class MainActivity
     private async Task StartServiceQuickScanAsync()
     {
         if (_uiBusy || _quickStage is QuickStage.Preparing or QuickStage.Upgrading) return;
-        if (!TryGetServiceFirmware(out _, out string error)) { SetStatus(error, true); return; }
+        if (!EnsureQuickFirmwareForAction(QuickFirmwarePendingAction.Scan)) return;
         if (!EnsureBluetoothForService()) return;
         ShowPage(QuickScanPage);
         await RunQuickScanAsync();
+    }
+
+    private bool EnsureQuickFirmwareForAction(QuickFirmwarePendingAction action)
+    {
+        if (TryGetServiceFirmware(out _, out _)) return true;
+        _quickPendingFirmwareAction = action;
+        SetStatus("请先选择固件；选择并预检通过后将自动继续");
+        PickFirmware();
+        return false;
+    }
+
+    private void OnQuickFirmwareImported(bool valid)
+    {
+        if (!valid)
+        {
+            _quickPendingFirmwareAction = QuickFirmwarePendingAction.None;
+            return;
+        }
+        QuickFirmwarePendingAction action = _quickPendingFirmwareAction;
+        _quickPendingFirmwareAction = QuickFirmwarePendingAction.None;
+        if (action == QuickFirmwarePendingAction.Qr) _ = StartServiceQuickQrAsync();
+        else if (action == QuickFirmwarePendingAction.Scan) _ = StartServiceQuickScanAsync();
+    }
+
+    private void OnQuickFirmwarePickerCanceled()
+    {
+        _quickPendingFirmwareAction = QuickFirmwarePendingAction.None;
+        SetStatus("已取消选择固件");
+    }
+
+    private Task ShowQuickFirmwareInboxAsync()
+    {
+        if (_uiBusy || _quickStage is QuickStage.Preparing or QuickStage.Upgrading) return Task.CompletedTask;
+        try
+        {
+            FileInfo[] files = new DirectoryInfo(FirmwareInboxDirectory()).EnumerateFiles()
+                .Where(file => !file.Name.StartsWith(".", StringComparison.Ordinal))
+                .OrderByDescending(file => file.LastWriteTimeUtc).Take(20).ToArray();
+            if (files.Length == 0)
+            {
+                SetStatus("固件收件箱为空，请先选择固件", true);
+                return Task.CompletedTask;
+            }
+            string[] items = files.Select(file =>
+            {
+                try
+                {
+                    FirmwareImage image = FirmwareImage.LoadForBluetoothUpgrade(file.FullName);
+                    return $"{file.Name}\n{image.ImageSize:N0} 字节";
+                }
+                catch (Exception ex) { return $"{file.Name}\n预检不通过 · {ex.Message}"; }
+            }).ToArray();
+            var builder = new AlertDialog.Builder(this);
+            builder.SetTitle("从收件箱选择固件");
+            builder.SetItems(items, (_, args) =>
+            {
+                FileInfo file = files[args.Which];
+                SelectFirmware(file.FullName);
+                if (!TryGetServiceFirmware(out FirmwareImage? ignoredImage, out string error))
+                {
+                    SetStatus(error, true);
+                    OnQuickFirmwareImported(false);
+                    return;
+                }
+                SetStatus("已选择固件：" + file.Name);
+                OnQuickFirmwareImported(true);
+            });
+            builder.SetNegativeButton("取消", (_, _) => { });
+            var dialog = builder.Create();
+            if (dialog is null) { SetStatus("无法打开固件选择框", true); return Task.CompletedTask; }
+            dialog.Show();
+        }
+        catch (Exception ex) { SetStatus("读取固件收件箱失败：" + ex.Message, true); }
+        return Task.CompletedTask;
     }
 
     private View BuildServiceQuickOtaPage()
@@ -135,6 +218,19 @@ public sealed partial class MainActivity
         AddEqual(actions, _quickPrimaryButton);
         AddEqual(actions, _quickSecondaryButton);
         page.AddView(actions);
+        _quickScanNextButton = MobileButton("扫描附近设备升级下一台");
+        _quickScanNextButton.Click += async (_, _) =>
+        {
+            try
+            {
+                if (_quickStage is QuickStage.Success or QuickStage.Failed)
+                    await StartServiceQuickScanAsync();
+            }
+            catch (Exception ex) { SetStatus("扫描操作失败：" + ex.Message, true); AppendLog(ex.ToString()); }
+        };
+        _quickScanNextButton.Visibility = ViewStates.Gone;
+        page.AddView(_quickScanNextButton);
+        page.AddView(Note("升级期间请保持 App 在前台、屏幕常亮，并保持 BMS 供电和蓝牙连接。"));
         return Wrap(page);
     }
 
@@ -350,6 +446,12 @@ public sealed partial class MainActivity
         _quickPrimaryButton.Alpha = 0.4f;
         _quickSecondaryButton.Enabled = true;
         _quickSecondaryButton.Alpha = 1f;
+        if (_quickScanNextButton is not null)
+        {
+            _quickScanNextButton.Visibility = ViewStates.Gone;
+            _quickScanNextButton.Enabled = false;
+            _quickScanNextButton.Alpha = 0.4f;
+        }
         if (_quickProgressBar is not null) _quickProgressBar.Visibility = ViewStates.Gone;
         if (_quickProgressDetail is not null) _quickProgressDetail.Visibility = ViewStates.Gone;
         string info = QuickIdentityText();
@@ -382,7 +484,7 @@ public sealed partial class MainActivity
                 _quickSecondaryButton.Text = "取消升级";
                 if (_quickProgressBar is not null) _quickProgressBar.Visibility = ViewStates.Visible;
                 if (_quickProgressDetail is not null) _quickProgressDetail.Visibility = ViewStates.Visible;
-                message = "正在升级，请勿断电、关闭蓝牙或离开设备附近。";
+                message = "正在升级，请保持 App 在前台和屏幕常亮，勿断电、关闭蓝牙或离开设备附近。";
                 break;
             case QuickStage.Success:
                 if (hasInfo)
@@ -407,6 +509,13 @@ public sealed partial class MainActivity
                 _quickPrimaryButton.Enabled = true;
                 _quickPrimaryButton.Alpha = 1f;
                 _quickSecondaryButton.Text = "返回首页";
+                if (_quickScanNextButton is not null)
+                {
+                    _quickScanNextButton.Text = "扫描附近设备升级下一台";
+                    _quickScanNextButton.Visibility = ViewStates.Visible;
+                    _quickScanNextButton.Enabled = true;
+                    _quickScanNextButton.Alpha = 1f;
+                }
                 if (_quickProgressBar is not null)
                 {
                     _quickProgressBar.Visibility = ViewStates.Visible;
@@ -420,6 +529,13 @@ public sealed partial class MainActivity
                 _quickPrimaryButton.Enabled = true;
                 _quickPrimaryButton.Alpha = 1f;
                 _quickSecondaryButton.Text = "返回首页";
+                if (_quickScanNextButton is not null)
+                {
+                    _quickScanNextButton.Text = "扫描附近设备重试";
+                    _quickScanNextButton.Visibility = ViewStates.Visible;
+                    _quickScanNextButton.Enabled = true;
+                    _quickScanNextButton.Alpha = 1f;
+                }
                 message = (string.IsNullOrWhiteSpace(_quickResultMessage) ? "升级未完成。" : _quickResultMessage)
                     + "\n如已开始写入但结果不确定，请先重新连接核对设备，不要盲目重复写入。";
                 break;
@@ -444,6 +560,7 @@ public sealed partial class MainActivity
         SetBusy(true);
         RunOnUiThread(() => Window?.AddFlags(WindowManagerFlags.KeepScreenOn));
         bool gate = false;
+        bool otaStarted = false;
         try
         {
             await _operationGate.WaitAsync(cts.Token);
@@ -452,6 +569,7 @@ public sealed partial class MainActivity
             var runner = new ServiceOtaRunner(this,
                 message => AppendLog("QUICK_OTA " + message),
                 progress => RunOnUiThread(() => UpdateQuickProgress(progress)));
+            otaStarted = true;
             ServiceOtaOutcome outcome = await runner.UpgradeAsync(mac, image, string.Empty, cts.Token);
             _quickAfter = outcome.After;
             _quickAfterBuildId = outcome.AfterBuildId;
@@ -461,6 +579,7 @@ public sealed partial class MainActivity
                 _quickResultMessage = outcome.Message;
                 SetStatus($"升级成功 · {mac}");
                 AppendLog($"QUICK_OTA_SUCCESS mac={mac} file={image.FileName} serial='{outcome.After?.Serial}'");
+                RecordQuickOtaAttempt(image, mac, "成功", outcome.Message, false);
             }
             else
             {
@@ -468,6 +587,8 @@ public sealed partial class MainActivity
                 _quickResultMessage = outcome.Message;
                 SetStatus($"升级未完成 · {mac}", true);
                 AppendLog($"QUICK_OTA_FAIL mac={mac} state={outcome.State} message={outcome.Message}");
+                bool uncertain = outcome.State == ServiceOtaState.FailedUncertain;
+                RecordQuickOtaAttempt(image, mac, uncertain ? "结果待确认" : "失败", outcome.Message, uncertain);
             }
         }
         catch (OperationCanceledException)
@@ -475,6 +596,7 @@ public sealed partial class MainActivity
             _quickStage = QuickStage.Failed;
             _quickResultMessage = "升级已取消；如已开始写入，结果待确认，请重新连接核对。";
             SetStatus("升级已取消 · " + mac, true);
+            RecordQuickOtaAttempt(image, mac, otaStarted ? "结果待确认" : "已取消", _quickResultMessage, otaStarted);
         }
         catch (Exception ex)
         {
@@ -482,6 +604,7 @@ public sealed partial class MainActivity
             _quickResultMessage = "升级失败：" + ex.Message;
             SetStatus("升级失败 · " + mac, true);
             AppendLog("QUICK_OTA_EXCEPTION " + ex);
+            RecordQuickOtaAttempt(image, mac, otaStarted ? "结果待确认" : "失败", _quickResultMessage, otaStarted);
         }
         finally
         {
@@ -492,6 +615,128 @@ public sealed partial class MainActivity
             SetBusy(false);
             RunOnUiThread(RefreshQuickOtaUi);
         }
+    }
+
+    private void BuildQuickOtaRecordsSection(LinearLayout page)
+    {
+        page.AddView(SectionTitle("升级记录"));
+        page.AddView(Note("每次实际升级后自动记录；导出 CSV 保存在 App 的 Documents 目录。"));
+        _quickHistorySummary = DataBlock("暂无升级记录");
+        page.AddView(_quickHistorySummary);
+        page.AddView(ActionButton("导出升级记录 CSV", ExportQuickOtaHistoryAsync, false));
+        _quickHistoryRows = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        page.AddView(_quickHistoryRows);
+        RefreshQuickOtaRecords();
+    }
+
+    private string QuickOtaHistoryPath() =>
+        Path.Combine(ServiceOutputDirectory(), "quick_ota_history.jsonl");
+
+    private void RecordQuickOtaAttempt(FirmwareImage image, string mac, string result, string message, bool uncertain)
+    {
+        if (!AppEdition.IsServiceQuick) return;
+        try
+        {
+            string? beforeBuildId = _quickSnapshot?.BuildId is uint before ? before.ToString("x8") : null;
+            string? afterBuildId = _quickAfterBuildId is uint after ? after.ToString("x8") : null;
+            var record = new QuickOtaRecord
+            {
+                Timestamp = DateTimeOffset.Now,
+                Mac = mac,
+                Name = _quickName ?? string.Empty,
+                FirmwareFile = image.FileName,
+                FirmwareSha256 = Convert.ToHexString(SHA256.HashData(image.Bytes)),
+                FirmwareType = image.IsSerialPackage ? "YMODEM" : "TelinkStrictBin",
+                FirmwareVersion = image.IsSerialPackage ? image.Package!.Version.ToString("X8") : null,
+                BeforeSerial = _quickBefore?.Serial,
+                AfterSerial = _quickAfter?.Serial,
+                BeforeSoftware = _quickBefore?.Software,
+                AfterSoftware = _quickAfter?.Software,
+                BeforeBuildId = beforeBuildId,
+                AfterBuildId = afterBuildId,
+                Result = result,
+                OutcomeUncertain = uncertain,
+                Message = message,
+                DurationSeconds = Math.Round(Math.Max(0, (DateTimeOffset.Now - _quickStartedAt).TotalSeconds), 1)
+            };
+            QuickOtaHistory.Append(QuickOtaHistoryPath(), record);
+            AppendLog($"QUICK_OTA_HISTORY mac={mac} result={result}");
+        }
+        catch (Exception ex) { AppendLog("QUICK_OTA_HISTORY_FAIL " + ex.Message); }
+        RunOnUiThread(RefreshQuickOtaRecords);
+    }
+
+    private void RefreshQuickOtaRecords()
+    {
+        if (_quickHistorySummary is null || _quickHistoryRows is null) return;
+        try
+        {
+            IReadOnlyList<QuickOtaRecord> records = QuickOtaHistory.Load(QuickOtaHistoryPath());
+            DateTime today = DateTime.Today;
+            int success = records.Count(r => r.Result == "成功" && r.Timestamp.LocalDateTime.Date == today);
+            int failed = records.Count(r => r.Result == "失败" && r.Timestamp.LocalDateTime.Date == today);
+            int uncertain = records.Count(r => r.Result == "结果待确认" && r.Timestamp.LocalDateTime.Date == today);
+            int canceled = records.Count(r => r.Result == "已取消" && r.Timestamp.LocalDateTime.Date == today);
+            _quickHistorySummary.Text = records.Count == 0
+                ? "暂无升级记录"
+                : $"今日：成功 {success} · 失败 {failed} · 结果待确认 {uncertain} · 已取消 {canceled}\n" +
+                  $"历史共 {records.Count} 条" + (records.Count > 20 ? "，下方显示最近 20 条" : string.Empty);
+            _quickHistoryRows.RemoveAllViews();
+            if (records.Count == 0)
+                _quickHistoryRows.AddView(Note("尚未进行过快捷升级。"));
+            foreach (QuickOtaRecord record in records.OrderByDescending(r => r.Timestamp).Take(20))
+            {
+                var block = DataBlock(FormatQuickOtaRecord(record));
+                block.SetTextColor(Color.ParseColor(record.Result switch
+                {
+                    "成功" => Accent,
+                    "失败" or "结果待确认" => "#A33625",
+                    _ => Ink
+                }));
+                _quickHistoryRows.AddView(block);
+            }
+        }
+        catch (Exception ex)
+        {
+            _quickHistorySummary.Text = "读取升级记录失败：" + ex.Message;
+            _quickHistoryRows.RemoveAllViews();
+        }
+    }
+
+    private static string FormatQuickOtaRecord(QuickOtaRecord record)
+    {
+        string OrDash(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+        var builder = new StringBuilder();
+        builder.AppendLine($"{record.Timestamp.LocalDateTime:yyyy-MM-dd HH:mm:ss} · {record.Result} · {record.Mac}" +
+            (string.IsNullOrWhiteSpace(record.Name) ? string.Empty : " · " + record.Name));
+        builder.AppendLine($"SN {OrDash(record.BeforeSerial)} → {OrDash(record.AfterSerial)}");
+        builder.AppendLine($"固件 {record.FirmwareFile} · {record.FirmwareType}" +
+            (string.IsNullOrWhiteSpace(record.FirmwareVersion) ? string.Empty : " · " + record.FirmwareVersion));
+        builder.AppendLine($"软件 {OrDash(record.BeforeSoftware)} → {OrDash(record.AfterSoftware)}" +
+            (string.IsNullOrWhiteSpace(record.AfterBuildId) ? string.Empty : " · Build ID " + record.AfterBuildId));
+        if (!string.IsNullOrWhiteSpace(record.Message)) builder.AppendLine(record.Message);
+        builder.Append($"耗时 {record.DurationSeconds:F1} 秒");
+        return builder.ToString();
+    }
+
+    private Task ExportQuickOtaHistoryAsync()
+    {
+        try
+        {
+            IReadOnlyList<QuickOtaRecord> records = QuickOtaHistory.Load(QuickOtaHistoryPath());
+            if (records.Count == 0)
+            {
+                SetStatus("暂无升级记录可导出", true);
+                return Task.CompletedTask;
+            }
+            string path = Path.Combine(ServiceOutputDirectory(),
+                $"quick_ota_history_{DateTimeOffset.Now:yyyyMMdd_HHmmss}.csv");
+            File.WriteAllText(path, QuickOtaHistory.ToCsv(records), new UTF8Encoding(true));
+            SetStatus("升级记录已导出：" + path);
+            AppendLog("QUICK_OTA_HISTORY_EXPORT " + path);
+        }
+        catch (Exception ex) { SetStatus("导出升级记录失败：" + ex.Message, true); }
+        return Task.CompletedTask;
     }
 
     private void UpdateQuickProgress(ServiceOtaProgress progress)
