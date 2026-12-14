@@ -884,7 +884,7 @@ public sealed partial class MainActivity
 
     private Task NewBatchAsync()
     {
-        if (_batchState is BatchRunState.Running or BatchRunState.Paused) return Task.CompletedTask;
+        if (_batchState is BatchRunState.Running or BatchRunState.Paused || _batchStarting) return Task.CompletedTask;
         _batchTargets.Clear();
         _batchItems.Clear();
         _batchState = BatchRunState.Idle;
@@ -1009,7 +1009,7 @@ public sealed partial class MainActivity
         {
             if (_batchState == BatchRunState.Completed) _batchProgressBar.Progress = 100;
             else if (_batchCurrentItem is { } current) _batchProgressBar.Progress = (int)Math.Clamp(current.Percent, 0, 100);
-            else if (_batchState is BatchRunState.Stopped or BatchRunState.Paused) _batchProgressBar.Progress = 0;
+            else _batchProgressBar.Progress = 0;
         }
         if (_batchProgressDetail is not null)
         {
