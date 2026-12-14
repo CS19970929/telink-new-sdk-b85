@@ -47,7 +47,7 @@ Windows 客户版和内部版均在「实时监控 → D008 MAC 二维码」采�
 | 本机工作目录 | 本仓库的 D 盘主目录，见下方命令；不使用额外客户端 worktree |
 | 客户端源码 | 主目录中的 `bms-tool-windows/` |
 | Windows 客户版 / 内部版 | `BmsTool.Windows/` / `BmsFactoryTest.Windows/` |
-| Android Customer / Internal | 同一个 `BmsTool.Android/`，由 `BmsAppEdition` 选择 |
+| Android Customer / Internal / ServiceQuick / ServiceBatch | 同一个 `BmsTool.Android/`，由 `BmsAppEdition` 选择 |
 | CLI / 公共基础 | `BmsTool.Cli/` / `BmsTool.Core/`、`Shared/` |
 
 今后适配新的 MCU、AFE、BMS 项目、串口或蓝牙时，继续在这条客户端主线或用户明确指定的已有功能分支增加适配。2026-11-18 用户将包含经典界面及此前适配的 `feature/windows-classic-ui-20261118` 定为长期主线。原 `client/main` 保留为历史分支。同一仓库的固件与客户端可在主目录依次切换分支；其他独立项目仍保留各自目录。选择目标固件的现有协议/能力完成客户端适配，不为每块板复制客户端或创建永久分支。仓库名称包含 Telink 不限制客户端复用范围。
@@ -98,7 +98,7 @@ pwsh -NoProfile -File bms-tool-windows/check-client-worktree.ps1
 - C077 实时监控按设备身份探测只读快照 `2C00 / 103`。Windows、Android 与 CLI 共用解析及逐项状态，温度故障时继续显示有效电压和电流。旧固件沿用原有实时窗口。
 - 设备以 2AF9.bit5 声明 RTC／低功耗诊断时，实时监控读取 FC03 D04F 高字节，非零显示 RTC／低功耗故障及 MOS 开启被禁止。低字节仍是单体压差诊断。未声明的旧设备沿用原轮询。
 - 逐串均衡通过板型无关的能力位 2AF9.bit4 识别，支持时读取 2D00 的 5 个字。状态确认后按逻辑第 1～32 串显示，停止、读取失败或当前单体无效时隐藏图标。旧固件使用 D03D/D03E，已识别的 C060 分别按 10 串解码。
-- Android 沿用当前 0.9.1 客户/内部变体，包含已有 C060 适配、扫码、服务权限和升级分流，引用同一 Core。C077 专用双 AFE 维护页、新事件历史等桌面专用页面不能视为已全部移植到手机。
+- Android 包含客户/内部变体和 2026-12-14 新增的售后快捷版（首页扫码单台 OTA，免服务密码）与售后批量版（测试中，多台顺序 OTA），都引用同一 Core。C077 专用双 AFE 维护页、新事件历史等桌面专用页面不能视为已全部移植到手机。
 - CLI 复用公共合同，保留能力查询、参数、诊断、升级和 C077 维护等入口；JSON schema 与 exit code 兼容要求继续有效。
 - Core 当前链接部分 `BmsTool.Windows/` 下的协议源码。不要为了目录外观另抄实现，后续按实际需要小步整理即可。
 - 新 BMS 优先按能力扩展。只有设备实际实现了兼容合同才复用对应事务；客户端统一不授权修改固件协议、存储或 Boot/App 布局。

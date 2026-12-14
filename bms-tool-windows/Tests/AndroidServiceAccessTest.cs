@@ -50,6 +50,15 @@ static class Tests
         AppEdition.IsInternal=true;state=new ServiceState();state.Go(8);
         Check(state.CurrentPage==8&&state.Access(),"internal edition retains engineer firmware access");
         await state.Enter();Check(state.PromptCalls==0&&state.CurrentPage==1,"internal service action needs no customer password");
+        AppEdition.IsInternal=false;AppEdition.IsServiceQuick=true;AppEdition.IsServiceBatch=false;
+        state=new ServiceState();
+        Check(!state.Access(),"quick edition keeps the service password for parameter/protection editing");
+        state=new ServiceState{_selectedMac=Mac};await state.Enter();
+        Check(state.PromptCalls==1&&state._serviceMode,"quick edition can still enter normal service settings with the password");
+        AppEdition.IsServiceQuick=false;AppEdition.IsServiceBatch=true;
+        state=new ServiceState();
+        Check(state.Access(),"batch edition carries its own no-password OTA access");
+        AppEdition.IsServiceBatch=false;
         Console.WriteLine($"PASS Android service access: {checks} checks; production methods, no GATT or device writes");
     }
 }
@@ -93,4 +102,4 @@ partial class ServiceState
     public bool Access()=>EnsureServiceAccess("固件升级");
     public void Go(int page)=>ShowPage(page);
 }
-namespace BmsTool.Android {static class AppEdition{public static bool IsInternal{get;set;}}}
+namespace BmsTool.Android {static class AppEdition{public static bool IsInternal{get;set;} public static bool IsServiceQuick{get;set;} public static bool IsServiceBatch{get;set;}}}

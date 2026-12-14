@@ -59,7 +59,11 @@ public sealed partial class MainActivity
 
     private int Dp(int value) => (int)(value * Resources!.DisplayMetrics!.Density + 0.5f);
 
-    private void BuildUi() => BuildMobileUi();
+    private void BuildUi()
+    {
+        if (AppEdition.IsServiceBatch) BuildServiceBatchUi();
+        else BuildMobileUi();
+    }
 
     private View BuildOverviewPage() => BuildBatteryPage();
 
@@ -264,8 +268,19 @@ public sealed partial class MainActivity
         for (int i = 0; i < _pages.Count; i++) _pages[i].Visibility = i == selected ? ViewStates.Visible : ViewStates.Gone;
         int active = _navDestinations.IndexOf(selected);
         for (int i = 0; i < _navButtons.Count; i++) StyleSelection(_navButtons[i], i == active);
-        if (_pageTitle is not null) _pageTitle.Text = selected switch
-        { 0 => "我的电池", 1 => "保护参数", 2 => "业务参数", 3 => "高级诊断", 4 => "测试工具", 5 => "记录", 6 => "我的设备", FirmwarePage => "固件升级", _ => "单体电压" };
+        if (_pageTitle is not null)
+        {
+            if (AppEdition.IsServiceBatch)
+                _pageTitle.Text = selected switch
+                { 0 => "批量升级", 1 => "设备", 2 => "记录", 3 => "选择设备", _ => "批量升级" };
+            else
+                _pageTitle.Text = selected switch
+                {
+                    0 => "我的电池", 1 => "保护参数", 2 => "业务参数", 3 => "高级诊断",
+                    4 => "测试工具", 5 => "记录", 6 => "我的设备", 7 => "单体电压",
+                    FirmwarePage => "固件升级", 9 => "快捷升级", 10 => "选择设备", _ => "单体电压"
+                };
+        }
         if (GetSystemService(InputMethodService) is InputMethodManager keyboard)
             keyboard.HideSoftInputFromWindow(_pageTitle?.WindowToken, HideSoftInputFlags.None);
         CurrentFocus?.ClearFocus();

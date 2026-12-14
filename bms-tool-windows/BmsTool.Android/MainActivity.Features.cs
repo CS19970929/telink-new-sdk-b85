@@ -146,7 +146,7 @@ public sealed partial class MainActivity
 
     private void UpdateServiceAfterTransportRelease(string? upgradeMac)
     {
-        if (AppEdition.IsInternal) return;
+        if (AppEdition.IsInternal || AppEdition.IsServiceBatch) return;
         // Same-device YMODEM temporarily releases the APP link to open its own GATT.
         bool keepService = _serviceMode && upgradeMac is not null &&
             string.Equals(upgradeMac, _selectedMac, StringComparison.OrdinalIgnoreCase);
@@ -679,38 +679,42 @@ public sealed partial class MainActivity
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(20).ToArray();
             RunOnUiThread(() =>
             {
-                _firmwareInbox!.RemoveAllViews();
-                _firmwareInboxStatus!.Text = files.Length == 0
-                    ? "固件收件箱为空"
-                    : $"共 {files.Length} 个固件；点击一项即可选择";
-                foreach (FileInfo file in files)
+                if (_firmwareInbox is not null && _firmwareInboxStatus is not null)
                 {
-                    string detail;
-                    bool valid;
-                    try
+                    _firmwareInbox.RemoveAllViews();
+                    _firmwareInboxStatus.Text = files.Length == 0
+                        ? "固件收件箱为空"
+                        : $"共 {files.Length} 个固件；点击一项即可选择";
+                    foreach (FileInfo file in files)
                     {
-                        FirmwareImage image = FirmwareImage.LoadForBluetoothUpgrade(file.FullName);
-                        valid = true;
-                        detail = $"{image.ImageSize:N0} 字节";
+                        string detail;
+                        bool valid;
+                        try
+                        {
+                            FirmwareImage image = FirmwareImage.LoadForBluetoothUpgrade(file.FullName);
+                            valid = true;
+                            detail = $"{image.ImageSize:N0} 字节";
+                        }
+                        catch (Exception ex)
+                        {
+                            valid = false;
+                            detail = "预检不通过 · " + ex.Message;
+                        }
+                        var button = new Button(this)
+                        {
+                            Text = $"{(valid ? "✓" : "!")} {file.Name}\n{detail}",
+                            TextSize = 11
+                        };
+                        button.SetAllCaps(false);
+                        button.Click += (_, _) =>
+                        {
+                            SelectFirmware(file.FullName);
+                            UpgradeStatus($"已选择：{file.Name}\n{detail}",!valid);
+                        };
+                        _firmwareInbox.AddView(button);
                     }
-                    catch (Exception ex)
-                    {
-                        valid = false;
-                        detail = "预检不通过 · " + ex.Message;
-                    }
-                    var button = new Button(this)
-                    {
-                        Text = $"{(valid ? "✓" : "!")} {file.Name}\n{detail}",
-                        TextSize = 11
-                    };
-                    button.SetAllCaps(false);
-                    button.Click += (_, _) =>
-                    {
-                        SelectFirmware(file.FullName);
-                        UpgradeStatus($"已选择：{file.Name}\n{detail}",!valid);
-                    };
-                    _firmwareInbox.AddView(button);
                 }
+                if (AppEdition.IsService) OnServiceFirmwareChanged();
             });
         }
         catch (Exception ex) { SetStatus("刷新固件收件箱失败：" + ex.Message, true); }
@@ -884,7 +888,7 @@ public sealed partial class MainActivity
 
     private bool EnsureServiceAccess(string operation)
     {
-        if (AppEdition.IsInternal || _serviceMode) return true;
+        if (AppEdition.IsInternal || AppEdition.IsServiceBatch || _serviceMode) return true;
         SetStatus(operation + "需要先从设备页进入服务设置", true);
         return false;
     }

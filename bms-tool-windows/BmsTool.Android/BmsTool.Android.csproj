@@ -26,9 +26,21 @@
     <ApplicationTitle>BMS Battery</ApplicationTitle>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(BmsAppEdition)' == 'ServiceQuick'">
+    <ApplicationId>com.cs.bmsquick</ApplicationId>
+    <ApplicationTitle>BMS 售后快捷版</ApplicationTitle>
+    <DefineConstants>$(DefineConstants);BMS_SERVICE_QUICK_APP</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(BmsAppEdition)' == 'ServiceBatch'">
+    <ApplicationId>com.cs.bmsservice</ApplicationId>
+    <ApplicationTitle>BMS 售后批量版</ApplicationTitle>
+    <DefineConstants>$(DefineConstants);BMS_SERVICE_BATCH_APP</DefineConstants>
+  </PropertyGroup>
+
   <Target Name="ValidateBmsAppEdition" BeforeTargets="PrepareForBuild"
-          Condition="'$(BmsAppEdition)' != 'Internal' and '$(BmsAppEdition)' != 'Customer'">
-    <Error Text="BmsAppEdition 只能是 Internal 或 Customer。" />
+          Condition="'$(BmsAppEdition)' != 'Internal' and '$(BmsAppEdition)' != 'Customer' and '$(BmsAppEdition)' != 'ServiceQuick' and '$(BmsAppEdition)' != 'ServiceBatch'">
+    <Error Text="BmsAppEdition 只能是 Internal、Customer、ServiceQuick 或 ServiceBatch。" />
   </Target>
 
   <ItemGroup>

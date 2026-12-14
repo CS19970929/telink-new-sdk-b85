@@ -59,6 +59,11 @@ public sealed partial class MainActivity
         host.AddView(BuildMobileDevicePage());
         host.AddView(BuildCellsPage());
         host.AddView(BuildFirmwarePage());
+        if (AppEdition.IsServiceQuick)
+        {
+            host.AddView(BuildServiceQuickOtaPage());
+            host.AddView(BuildServiceQuickScanPage());
+        }
         root.AddView(host, new LinearLayout.LayoutParams(-1, 0, 1));
 
         var nav = Row();
@@ -112,6 +117,7 @@ public sealed partial class MainActivity
     private View BuildBatteryPage()
     {
         var page = Page();
+        if (AppEdition.IsServiceQuick) page.AddView(BuildQuickMaintenanceCard());
         var hero = Card();
         hero.Background = Rounded("#E1F2EE", 20);
         hero.AddView(Label("剩余电量", 13, Accent));
@@ -288,7 +294,8 @@ public sealed partial class MainActivity
             _serviceModeStatus = Note("普通模式 · 服务设置已收起");
             page.AddView(_serviceModeStatus);
             _serviceActions = Page();
-            _serviceActions.AddView(ActionButton("固件升级  ›", () => { ShowPage(FirmwarePage); return Task.CompletedTask; }, false));
+            if (!AppEdition.IsServiceQuick)
+                _serviceActions.AddView(ActionButton("固件升级  ›", () => { ShowPage(FirmwarePage); return Task.CompletedTask; }, false));
             _serviceActions.AddView(ActionButton("业务参数、SOC 与电池类型  ›", () => { ShowPage(BusinessPage); return Task.CompletedTask; }, false));
             _serviceActions.AddView(ActionButton("软件 / 硬件保护参数  ›", () => { ShowPage(ProtectionPage); return Task.CompletedTask; }, false));
             _serviceActions.Visibility = ViewStates.Gone;

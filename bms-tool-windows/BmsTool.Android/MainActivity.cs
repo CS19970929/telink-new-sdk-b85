@@ -10,10 +10,10 @@ using System.Text;
 namespace BmsTool.Android;
 
 #if BMS_INTERNAL_APP
-[Activity(Label = "BMS Tool 测试版", MainLauncher = true, Exported = true,
+[Activity(Label = AppEdition.DisplayName, MainLauncher = true, Exported = true,
     LaunchMode = LaunchMode.SingleTask, ScreenOrientation = ScreenOrientation.Portrait)]
 #else
-[Activity(Label = "BMS Battery", MainLauncher = true, Exported = true,
+[Activity(Label = AppEdition.DisplayName, MainLauncher = true, Exported = true,
     LaunchMode = LaunchMode.SingleTask, ScreenOrientation = ScreenOrientation.Portrait)]
 #endif
 [IntentFilter(new[] { Intent.ActionView },
@@ -46,6 +46,7 @@ public sealed partial class MainActivity : Activity
         string logDirectory = GetExternalFilesDir(null)?.AbsolutePath ?? FilesDir!.AbsolutePath;
         _logFilePath = Path.Combine(logDirectory, $"bms-tool-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.log");
         BuildUi();
+        InitializeServiceFeatures();
         ResumeBatteryLogConnection();
         ApplyIntentValues();
         _ = RefreshFirmwareInboxAsync();
@@ -143,6 +144,9 @@ public sealed partial class MainActivity : Activity
     {
         base.OnActivityResult(requestCode, resultCode, data);
         if(resultCode!=Result.Ok)return;
+        if(requestCode==ServiceQuickQrRequest){_ = HandleServiceQuickQrResultAsync(data);return;}
+        if(requestCode==ServiceBatchQrAddRequest){_ = HandleBatchQrAddResultAsync(data);return;}
+        if(requestCode==ServiceBatchQrInspectRequest){_ = HandleBatchQrInspectResultAsync(data);return;}
         if(requestCode==QrScanRequest){_ = ConnectQrResultAsync(data);return;}
         if(requestCode==BatteryLogFolderRequest){SelectBatteryLogFolder(data);return;}
         if(data?.Data is null)return;
@@ -189,7 +193,9 @@ public sealed partial class MainActivity : Activity
         }
         if (uri is null) return;
 
-        ShowPage(FirmwarePage);
+        if (AppEdition.IsServiceBatch) ShowPage(BatchHomePage);
+        else if (AppEdition.IsServiceQuick) ShowPage(BatteryPage);
+        else ShowPage(FirmwarePage);
         await ImportFirmwareAsync(uri);
     }
 
@@ -295,6 +301,7 @@ public sealed partial class MainActivity : Activity
 
     protected override void OnDestroy()
     {
+        CancelServiceOperations();
         _refreshCts?.Cancel();
         _operationCts?.Cancel();
         if (BatteryRecordingService.DetachActivity(_client))

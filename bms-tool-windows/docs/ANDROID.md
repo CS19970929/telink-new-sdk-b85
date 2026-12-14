@@ -1,5 +1,28 @@
 # Android BMS Tool
 
+## 2026-12-14 售后快捷版与售后批量版
+
+同一 Android 工程新增两个独立安装包，现有 `Customer`、`Internal` 两版保持不变：
+
+| 构建参数 | 包名 | 名称 | 用途 |
+|---|---|---|---|
+| `ServiceQuick` | `com.cs.bmsquick` | BMS 售后快捷版 | 维护人员逐台扫码升级 |
+| `ServiceBatch` | `com.cs.bmsservice` | BMS 售后批量版（测试中） | 一次选择固件，按队列顺序升级多台 |
+
+**售后快捷版**基于客户版界面，在电池首页顶部增加“快捷维护”卡片。固件只需选择一次，自动严格预检并记住上次选中的收件箱固件；点击“扫码连接并升级”或“扫描附近设备并升级”后，必须明确选择一台设备，先读取并显示目标身份，再进入确认、进度和结果页。OTA 不需要服务密码，保护参数和业务参数等非 OTA 写入仍要求原服务设置密码。升级成功后提供“继续扫码下一台”，沿用当前固件；失败或结果不确定时不允许盲目重复写入。快捷版的 OTA 入口不重复放在服务设置里。
+
+**售后批量版**使用独立的“批量升级 / 设备 / 记录”页面。选择一次固件后，可扫描并勾选多台 `BT_` / `BT-` 设备或扫码添加，按 MAC 去重并保留顺序；开始前一次确认列出全部目标与固件 SHA-256。队列逐台执行连接、身份/固件适用性和读写确认，区分成功、失败、结果待确认、已停止/未执行；支持暂停（当前设备完成后）、停止、仅重试失败设备和新批次。设备和记录页用于升级前后核对、事件读取及查看 JSON/CSV 报告。批量版当前标注“测试中”，升级期间要求保持 App 在前台和屏幕常亮；报告保存在 App 外部 Documents 目录的 `batch_ota_*.json/.csv`。批量版没有保护/参数写入入口。
+
+两版都复用同一套共享 `BmsTool.Core` 升级流程和严格 Telink/YMODEM 分流；不修改固件、寄存器或升级格式。构建使用：
+
+```powershell
+dotnet build bms-tool-windows/BmsTool.Android/BmsTool.Android.csproj -c Release `
+  --artifacts-path <临时产物目录> -p:BmsAppEdition=ServiceQuick `
+  -p:AndroidSdkDirectory=D:\telink\android_env\android-sdk `
+  -p:JavaSdkDirectory=D:\telink\android_env\jdk\jdk-17.0.19+10 -p:NuGetAudit=false
+# ServiceBatch 同理，仅替换 -p:BmsAppEdition=ServiceBatch
+```
+
 ## 0.9.1 页面调整（2026-11-06）
 
 当前页面与服务权限以[0.9.1说明](ANDROID_UI_091.md)为准：设备信息移至电池页；客户版隐藏SOH、满充和额定容量；记录页仅设备事件；升级入口移至服务设置；连接仅扫描/扫码；升级页精简且不显示项目/协议说明。协议、保护参数读写与升级结果核对保持。

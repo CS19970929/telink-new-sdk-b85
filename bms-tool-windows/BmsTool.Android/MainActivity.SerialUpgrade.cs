@@ -38,7 +38,11 @@ public sealed partial class MainActivity
     private void SelectFirmware(string path)
     {
         _firmwarePath=path;
-        RunOnUiThread(()=>{if(_selectedFirmwareView is not null)_selectedFirmwareView.Text=Path.GetFileName(path);});
+        RememberServiceFirmware(path);
+        RunOnUiThread(()=>{
+            if(_selectedFirmwareView is not null)_selectedFirmwareView.Text=Path.GetFileName(path);
+            OnServiceFirmwareChanged();
+        });
     }
     private void UpgradeStatus(string text,bool error=false)
     {

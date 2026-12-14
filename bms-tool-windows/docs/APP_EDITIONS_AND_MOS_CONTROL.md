@@ -1,6 +1,8 @@
 # Android 两版 App 与 MOS 控制
 
-## 两个安装包
+## 四个安装包
+
+2026-12-14 起同一 Android 工程通过 `BmsAppEdition` 生成四个安装包：原有 `Customer`、`Internal`，以及售后用的 `ServiceQuick`、`ServiceBatch`。售后版的页面、权限和验证边界见 [Android 说明](ANDROID.md) 顶部“售后快捷版与售后批量版”。
 
 同一 Android 工程通过 `BmsAppEdition` 生成两个包，不维护第三套源码。
 
