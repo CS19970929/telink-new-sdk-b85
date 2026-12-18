@@ -31,7 +31,16 @@ public partial class MainWindow
             TryAutoConnectManualMac();
         };
         _bleListTimer.Tick += (_, _) => RefreshBleDeviceList();
-        Loaded += (_, _) => _bleListTimer.Start();
+        Loaded += (_, _) =>
+        {
+            _bleListTimer.Start();
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_bleWindowClosed && ConnectionModeBox.SelectedIndex == 0 &&
+                    BleMacAddressBox is not null && BleMacAddressBox.IsEnabled)
+                    BleMacAddressBox.Focus();
+            }, DispatcherPriority.Input);
+        };
         Closed += (_, _) =>
         {
             _bleWindowClosed = true; _bleListTimer.Stop(); ++_bleScanGeneration;
@@ -190,7 +199,8 @@ public partial class MainWindow
 
     private void BleMacAddressBox_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter) return;
+        if (e.Key != Key.Enter &&
+            !(e.Key == Key.Tab && BleAddress.TryParse(BleMacAddressBox.Text, out _))) return;
         e.Handled = true;
         ConnectByManualMac();
     }
@@ -207,6 +217,7 @@ public partial class MainWindow
         }
         if (_otaRunning || _manualConnectionInProgress) return;
         string text = BleMacAddressBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(text)) return;
         if (!BleAddress.TryParse(text, out ulong address))
         {
             _lastManualMacAutoConnect = null;
@@ -233,6 +244,32 @@ public partial class MainWindow
         AppendLog($"MAC_DIRECT_CONNECT address={formatted}; name='{name}'", "CONNECT");
         // Reuse the edition-specific explicit-selection connection flow.
         ConnectButton_Click(this, new RoutedEventArgs());
+        PrepareManualMacInputForNextScan();
+    }
+
+    private void PrepareManualMacInputForNextScan()
+    {
+        if (_bleWindowClosed || IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
+        _manualMacAutoConnectTimer?.Stop();
+        _lastManualMacAutoConnect = null;
+        SetManualMacBoxText(string.Empty);
+        if (BleMacAddressBox.IsEnabled) BleMacAddressBox.Focus();
+    }
+
+    private void CompleteManualBleConnectionUi()
+    {
+        if (_bleWindowClosed || IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
+        if (MainTabs is null || !ReferenceEquals(MainTabs.SelectedItem, RealtimeTab)) return;
+        bool hasNextScan = BleAddress.TryParse(BleMacAddressBox.Text, out _);
+        if (!hasNextScan)
+        {
+            _manualMacAutoConnectTimer?.Stop();
+            _lastManualMacAutoConnect = null;
+            SetManualMacBoxText(string.Empty);
+        }
+        if (BleMacAddressBox.IsEnabled && !BleMacAddressBox.IsKeyboardFocusWithin)
+            BleMacAddressBox.Focus();
+        if (hasNextScan) TryAutoConnectManualMac();
     }
     private async void CancelConnection_Click(object sender, RoutedEventArgs e)
     {

@@ -86,6 +86,9 @@ static class MainWindowExperienceTest
         Check(autoTimer.IsEnabled, "合法 MAC 输入自动安排连接");
         macBox.Text = "";
         Check(!autoTimer.IsEnabled, "清空或编辑 MAC 输入会取消待执行的自动连接");
+        macBox.Text = "A4:C1:38:00:30:CF";
+        type.GetMethod("PrepareManualMacInputForNextScan", PrivateInstance)!.Invoke(window, null);
+        Check(macBox.Text == "", "触发连接后自动清空 MAC 输入框，下一台无需手动删除");
 
         Arrange((FrameworkElement)window.Content, new Size(1280, 850));
         GroupBox system = Descendants(window).OfType<GroupBox>()

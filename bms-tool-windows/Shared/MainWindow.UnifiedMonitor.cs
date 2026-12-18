@@ -149,8 +149,9 @@ public partial class MainWindow
         DisconnectButton.IsEnabled = owc || _bmsTransport is not null || _connectionDesired || busy;
         CancelConnectionButton.Visibility = _manualConnectionInProgress && !IsOwcMode ? Visibility.Visible : Visibility.Collapsed;
         StopScanButton.IsEnabled = _bleScanRunning;
-        BleMacAddressBox.IsEnabled = BleMacConnectButton.IsEnabled =
-            ConnectionModeBox.SelectedIndex == 0 && !owc && !busy;
+        bool bleMacInputEnabled = ConnectionModeBox.SelectedIndex == 0 && !owc && !_otaRunning;
+        BleMacAddressBox.IsEnabled = bleMacInputEnabled;
+        BleMacConnectButton.IsEnabled = bleMacInputEnabled && !busy;
         if (_monitorReading is not null && !_monitorReading.IsFresh) PublishUnifiedReading(null);
         if (IsOwcMode)
         {

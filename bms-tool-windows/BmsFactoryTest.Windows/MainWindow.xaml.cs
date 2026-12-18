@@ -300,6 +300,7 @@ public partial class MainWindow : Window
             ConnectButton.IsEnabled = true;
             CancelConnectionButton.IsEnabled = false;
             RefreshBleDeviceList();
+            CompleteManualBleConnectionUi();
         }
     }
 
