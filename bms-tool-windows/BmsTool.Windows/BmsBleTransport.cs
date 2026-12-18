@@ -246,10 +246,11 @@ public sealed class BmsBleTransport : IBmsTransport, IBmsMtuTransport
             {
                 await found.Task.WaitAsync(timeout.Token);
                 Diag($"[CONNECT] TARGET_DISCOVERY_SEEN address={address:X12}");
-                // Let the Windows BLE stack finish associating the advertised
-                // address before opening GATT; manual search naturally leaves a
-                // similar gap between seeing the device and clicking Connect.
-                await Task.Delay(250, ct);
+                // Keep the discovery watchers alive briefly after the first
+                // advertisement so the Windows BLE/system association is
+                // settled before GATT, matching the normal "search then click
+                // Connect" workflow.
+                await Task.Delay(800, ct);
             }
             catch (OperationCanceledException)
             {
