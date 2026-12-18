@@ -49,6 +49,7 @@ public partial class MainWindow
             _manualMacAutoConnectTimer?.Stop();
             _watcher?.Dispose(); _manualConnectCts?.Cancel(); _connectionOperations.Cancel();
         };
+        InitializeBatteryIdentityUi();
     }
     private void StartBleDiscovery()
     {
@@ -211,9 +212,16 @@ public partial class MainWindow
     {
         if (_bleWindowClosed || _otaRunning ||
             IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
-        if (MainTabs is null || !ReferenceEquals(MainTabs.SelectedItem, RealtimeTab)) return;
+        if (MainTabs is null) return;
         if (Keyboard.FocusedElement is DependencyObject focused && IsEditableKeyboardTarget(focused)) return;
         if (string.IsNullOrEmpty(e.Text)) return;
+        if (ReferenceEquals(MainTabs.SelectedItem, _batteryIdentityTab))
+        {
+            RouteBatteryIdentityScannerText(e.Text);
+            e.Handled = true;
+            return;
+        }
+        if (!ReferenceEquals(MainTabs.SelectedItem, RealtimeTab)) return;
         AppendScannerMacText(e.Text);
         e.Handled = true;
     }
@@ -255,6 +263,13 @@ public partial class MainWindow
         string formatted = BleAddress.Format(address);
         SetManualMacBoxText(formatted);
         _lastManualMacAutoConnect = formatted;
+        ConnectBleAddress(address);
+        PrepareManualMacInputForNextScan();
+    }
+
+    private void ConnectBleAddress(ulong address)
+    {
+        string formatted = BleAddress.Format(address);
         DiscoveredDevice? known = _watcher?.Snapshot(true).FirstOrDefault(d => d.Address == address)
             ?? _devices.FirstOrDefault(d => d.Address == address);
         string name = known is not null && !string.IsNullOrWhiteSpace(known.Name) ? known.Name : formatted;
@@ -269,7 +284,6 @@ public partial class MainWindow
         AppendLog($"MAC_DIRECT_CONNECT address={formatted}; name='{name}'", "CONNECT");
         // Reuse the edition-specific explicit-selection connection flow.
         ConnectButton_Click(this, new RoutedEventArgs());
-        PrepareManualMacInputForNextScan();
     }
 
     private void PrepareManualMacInputForNextScan()
@@ -283,6 +297,7 @@ public partial class MainWindow
 
     private void CompleteManualBleConnectionUi()
     {
+        OnBatteryIdentityConnectionCompleted();
         if (_bleWindowClosed || IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
         if (MainTabs is null || !ReferenceEquals(MainTabs.SelectedItem, RealtimeTab)) return;
         bool hasNextScan = BleAddress.TryParse(BleMacAddressBox.Text, out _);

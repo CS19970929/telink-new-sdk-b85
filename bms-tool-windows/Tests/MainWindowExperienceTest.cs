@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -93,6 +94,70 @@ static class MainWindowExperienceTest
         Check(macBox.Text == "A4:C1:38:00:30:CF" && autoTimer.IsEnabled,
             "窗口级扫码输入会重定向到 MAC 输入框并安排自动连接");
         macBox.Text = "";
+
+        var identityTabs = (TabControl)window.FindName("MainTabs");
+        var identityTab = identityTabs.Items.OfType<TabItem>().SingleOrDefault(t => Equals(t.Header, "电池身份"));
+        var identityMacBox = (TextBox?)type.GetField("_identityMacBox", PrivateInstance)!.GetValue(window);
+        var identitySnBox = (TextBox?)type.GetField("_identitySnBox", PrivateInstance)!.GetValue(window);
+        Check(identityTab is not null && identityMacBox is not null && identitySnBox is not null,
+            "两版提供电池身份页及 MAC/SN 扫描输入");
+        Check(identitySnBox!.MaxLength == BatteryIdentityRules.MaxApplicationSnBytes &&
+              identitySnBox.CharacterCasing == CharacterCasing.Normal,
+            "SN 输入允许 50 字节并按原样保留大小写");
+        identityTabs.SelectedItem = identityTab;
+        var routeIdentity = type.GetMethod("RouteBatteryIdentityScannerText", PrivateInstance)!;
+        routeIdentity.Invoke(window, new object[] { "A4:C1:38:00:30:CF" });
+        Check(identityMacBox!.Text == "A4:C1:38:00:30:CF", "电池身份页第 1 步扫码进入 MAC 输入框");
+        var stepField = type.GetField("_identityStep", PrivateInstance)!;
+        stepField.SetValue(window, Enum.Parse(stepField.FieldType, "WaitingForSn"));
+        type.GetMethod("UpdateBatteryIdentityStepUi", PrivateInstance)!.Invoke(window, null);
+        routeIdentity.Invoke(window, new object[] { "SN-TEST-001" });
+        Check(identitySnBox.Text == "SN-TEST-001", "电池身份页第 2 步扫码进入 SN 输入框");
+        identityMacBox.Text = "";
+        identitySnBox.Text = "";
+        stepField.SetValue(window, Enum.Parse(stepField.FieldType, "WaitingForMac"));
+        type.GetMethod("UpdateBatteryIdentityStepUi", PrivateInstance)!.Invoke(window, null);
+
+        string identityTemp = Path.Combine(Path.GetTempPath(), "bms-identity-test-" + Guid.NewGuid().ToString("N"));
+        string identityPath = Path.Combine(identityTemp, "battery-identity.json");
+        var isolatedStore = new BatteryIdentityStore(identityPath);
+        Check(isolatedStore.Load().Batteries.Count == 0, "本地身份库初始为空");
+        isolatedStore.Update(db => {
+            db.Batteries.Add(new BatteryIdentityRecord {
+                Mac = "A4:C1:38:00:30:CF", Sn = "SN-Test-001", Hardware = "HS-C11", Status = "written" });
+            db.Events.Add(new BatteryIdentityEvent {
+                Mac = "A4:C1:38:00:30:CF", Sn = "SN-Test-001", Result = "成功" });
+            return 0;
+        });
+        Check(File.Exists(identityPath), "身份库原子保存到本地文件");
+        Check(isolatedStore.Lookup("a4:c1:38:00:30:cf", "SN-Test-001").SameSn is not null,
+            "SN 查重区分大小写且 MAC 匹配不区分大小写");
+        Check(isolatedStore.Lookup("A4:C1:38:00:30:CF", "SN-TEST-001").SameSn is null,
+            "不同大小写 SN 不视为重复");
+        Check(BatteryIdentityRules.TryValidateSn(new string('A', 50), out _, out _) &&
+              !BatteryIdentityRules.TryValidateSn(new string('A', 51), out _, out _),
+            "SN 上限 50 字节");
+        Check(BatteryIdentityRules.IsPlaceholderSn("A4:C1:38:00:30:CF", "A4:C1:38:00:30:CF"),
+            "设备默认 MAC 形式序列号不视为已写入的业务 SN");
+        Check(BmsServiceAccess.PasswordValid("hs456"), "管理员密码复用现有服务密码");
+        var identityProtocolTransport = new IdentitySnTransport { Serial = "SN-Test-001" };
+        var identityProtocolClient = new BmsClient(identityProtocolTransport);
+        try
+        {
+            Check(BatteryIdentityProtocol.ReadSnAsync(identityProtocolClient).GetAwaiter().GetResult() == "SN-Test-001",
+                "D008 当前 SN 读取先确认能力再读 2E30");
+        }
+        finally { identityProtocolClient.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        var unsupportedIdentityClient = new BmsClient(new IdentitySnTransport { Supported = false });
+        try
+        {
+            bool unsupportedRejected = false;
+            try { BatteryIdentityProtocol.ReadSnAsync(unsupportedIdentityClient).GetAwaiter().GetResult(); }
+            catch (NotSupportedException) { unsupportedRejected = true; }
+            Check(unsupportedRejected, "未声明 SN 协议的设备拒绝 SN 写入/读取");
+        }
+        finally { unsupportedIdentityClient.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        try { Directory.Delete(identityTemp, true); } catch { }
 
         Arrange((FrameworkElement)window.Content, new Size(1280, 850));
         GroupBox system = Descendants(window).OfType<GroupBox>()
@@ -255,4 +320,36 @@ sealed class DisplayTransport : IBmsTransport
     public Task ReconnectAsync(CancellationToken ct=default)=>Task.CompletedTask;
     public Task WriteAsync(ReadOnlyMemory<byte> data,CancellationToken ct=default)=>Task.CompletedTask;
     public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+}
+
+sealed class IdentitySnTransport : IBmsTransport
+{
+    public bool Supported = true;
+    public string Serial = string.Empty;
+    public bool IsConnected => true;
+    public string DiscoveryDescription => "identity sn test";
+    public event Action<ReadOnlyMemory<byte>>? DataReceived;
+    public event Action<string>? ConnectionProgress { add { } remove { } }
+    public Task ReconnectAsync(CancellationToken ct = default) => Task.CompletedTask;
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public Task WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+    {
+        if (data.Span.Length < 8 || data.Span[1] != 3)
+            throw new Exception("identity test only supports read holding registers");
+        ushort address = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Span[2..4]);
+        ushort count = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(data.Span[4..6]);
+        ushort[] words;
+        if (address == D008Parameters.Base && count == 2)
+            words = new[] { Supported ? D008Parameters.Magic : (ushort)0, (ushort)2 };
+        else if (address == 0x2E30 && count == 16 && Supported)
+            words = D008Parameters.SerialWords(Serial);
+        else
+            throw new Exception("unexpected identity register request");
+        var response = new byte[3 + count * 2];
+        response[0] = 1; response[1] = 3; response[2] = (byte)(count * 2);
+        for (int i = 0; i < count; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(3 + (i * 2)), words[i]);
+        DataReceived?.Invoke(ModbusRtu.Frame(response));
+        return Task.CompletedTask;
+    }
 }

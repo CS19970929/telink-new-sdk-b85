@@ -240,9 +240,9 @@ public partial class MainWindow : Window
                 AppendLog($"用户发起串口连接；port={serial.PortName}; baud={baudRate}; format=8N1", "CONNECT");
                 await ConnectSerialInternalAsync(serial.PortName, baudRate, _manualConnectCts.Token);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshIdentityAsync(_manualConnectCts.Token, includeOptionalViews: false);
+                await RefreshIdentityCoreAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshBatteryAsync(_manualConnectCts.Token, includeOptionalViews: false);
+                await RefreshBatteryCoreAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 StartAutomaticRefresh();
                 ConnectionText.Text = IsCanMode ? $"已连接：{_connectedName} · 250 kbit/s" : $"已连接：{serial.PortName} · {baudRate} 8N1";
                 return;
@@ -272,9 +272,9 @@ public partial class MainWindow : Window
             if (applicationReady)
             {
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshIdentityAsync(_manualConnectCts.Token, includeOptionalViews: false);
+                await RefreshIdentityCoreAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshBatteryAsync(_manualConnectCts.Token, includeOptionalViews: false);
+                await RefreshBatteryCoreAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 StartAutomaticRefresh();
                 ConnectionText.Text = $"已连接：{_connectedName}";
             }
@@ -417,7 +417,10 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("读取设备信息失败", ex); }
     }
 
-    private async Task<DeviceIdentity> RefreshIdentityAsync(CancellationToken ct = default, bool includeOptionalViews = true)
+    private Task<DeviceIdentity> RefreshIdentityAsync(CancellationToken ct = default) =>
+        RefreshIdentityCoreAsync(ct, includeOptionalViews: true);
+
+    private async Task<DeviceIdentity> RefreshIdentityCoreAsync(CancellationToken ct, bool includeOptionalViews)
     {
         long generation = _connectionGeneration;
         var bms = _bms ?? throw new InvalidOperationException("BMS 未连接。");
@@ -442,10 +445,14 @@ public partial class MainWindow : Window
         if (id.BluetoothName.StartsWith("BT_", StringComparison.OrdinalIgnoreCase) ||
             id.BluetoothName.StartsWith("BT-", StringComparison.OrdinalIgnoreCase))
             NameSuffixBox.Text = id.BluetoothName[3..];
+        UpdateBatteryIdentityFromIdentity(id, build?.Display);
         return id;
     }
 
-    private async Task RefreshBatteryAsync(CancellationToken ct = default, bool includeOptionalViews = true)
+    private Task RefreshBatteryAsync(CancellationToken ct = default) =>
+        RefreshBatteryCoreAsync(ct, includeOptionalViews: true);
+
+    private async Task RefreshBatteryCoreAsync(CancellationToken ct, bool includeOptionalViews)
     {
         long generation = _connectionGeneration;
         var bms = _bms ?? throw new InvalidOperationException("BMS 未连接。");
