@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Threading;
 using BmsTool.Windows;
 
 // 离屏验证主窗口交互与小屏布局，不显示窗口、不扫描或连接设备。
@@ -80,6 +81,11 @@ static class MainWindowExperienceTest
         type.GetMethod("ConnectByManualMac", PrivateInstance)!.Invoke(window, null);
         Check(((TextBlock)window.FindName("ConnectionText")).Text.Contains("MAC 地址格式无效"),
             "无效 MAC 输入给出明确提示且不启动连接");
+        macBox.Text = "A4:C1:38:00:30:CF";
+        var autoTimer = (DispatcherTimer)type.GetField("_manualMacAutoConnectTimer", PrivateInstance)!.GetValue(window)!;
+        Check(autoTimer.IsEnabled, "合法 MAC 输入自动安排连接");
+        macBox.Text = "";
+        Check(!autoTimer.IsEnabled, "清空或编辑 MAC 输入会取消待执行的自动连接");
 
         Arrange((FrameworkElement)window.Content, new Size(1280, 850));
         GroupBox system = Descendants(window).OfType<GroupBox>()

@@ -154,6 +154,7 @@ public sealed class BmsBleTransport : IBmsTransport, IBmsMtuTransport
 
     private const int ConnectAttempts = 2;
     private static readonly TimeSpan ConnectionBudget = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan TargetDiscoveryTimeout = TimeSpan.FromSeconds(4);
     private CancellationToken _connectToken;
     private BluetoothLEDevice? _device;
     private GattDeviceService? _service;
@@ -176,6 +177,7 @@ public sealed class BmsBleTransport : IBmsTransport, IBmsMtuTransport
     public async Task ConnectAsync(ulong address, CancellationToken ct = default)
     {
         _lastAddress = address;
+        await WaitForTargetDiscoveryAsync(address, ct);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(ConnectionBudget);
         _connectToken = budget.Token;
@@ -216,6 +218,52 @@ public sealed class BmsBleTransport : IBmsTransport, IBmsMtuTransport
         {
             if (!ready) await DisposeConnectionAsync();
             _connectToken = default;
+        }
+    }
+
+    private async Task WaitForTargetDiscoveryAsync(ulong address, CancellationToken ct)
+    {
+        if (address == 0) return;
+        var found = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BmsBleScanner? scanner = null;
+        try
+        {
+            Diag($"[CONNECT] TARGET_DISCOVERY_BEGIN address={address:X12} timeout={TargetDiscoveryTimeout.TotalSeconds:F1}s");
+            scanner = new BmsBleScanner(device =>
+            {
+                if (device.Address == address) found.TrySetResult(true);
+            }, message => Diag(message));
+            scanner.DevicesChanged += () =>
+            {
+                if (scanner is not null &&
+                    scanner.Snapshot(true).Any(item => item.Address == address && item.IsNearby))
+                    found.TrySetResult(true);
+            };
+            scanner.Start();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TargetDiscoveryTimeout);
+            try
+            {
+                await found.Task.WaitAsync(timeout.Token);
+                Diag($"[CONNECT] TARGET_DISCOVERY_SEEN address={address:X12}");
+                // Let the Windows BLE stack finish associating the advertised
+                // address before opening GATT; manual search naturally leaves a
+                // similar gap between seeing the device and clicking Connect.
+                await Task.Delay(250, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                ct.ThrowIfCancellationRequested();
+                Diag($"[CONNECT] TARGET_DISCOVERY_TIMEOUT address={address:X12}; trying direct GATT");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Diag($"[CONNECT] TARGET_DISCOVERY_UNAVAILABLE address={address:X12}; {ex.Message}");
+        }
+        finally
+        {
+            scanner?.Dispose();
         }
     }
 

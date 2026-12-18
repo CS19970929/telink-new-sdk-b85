@@ -13,17 +13,29 @@ public partial class MainWindow
     private long _bleScanGeneration;
     private int _bleRefreshQueued;
     private string? _bleScanProblem;
+    private DispatcherTimer? _manualMacAutoConnectTimer;
+    private bool _manualMacTextInternal;
+    private string? _lastManualMacAutoConnect;
+    private ulong? _lastSelectedBleAddress;
 
     private void InitializeBleDiscoveryUi()
     {
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(_devices);
         view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(DiscoveredDevice.Category)));
         DeviceList.SelectionChanged += DeviceList_SelectionChanged;
+        BleMacAddressBox.TextChanged += BleMacAddressBox_TextChanged;
+        _manualMacAutoConnectTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        _manualMacAutoConnectTimer.Tick += (_, _) =>
+        {
+            _manualMacAutoConnectTimer?.Stop();
+            TryAutoConnectManualMac();
+        };
         _bleListTimer.Tick += (_, _) => RefreshBleDeviceList();
         Loaded += (_, _) => _bleListTimer.Start();
         Closed += (_, _) =>
         {
             _bleWindowClosed = true; _bleListTimer.Stop(); ++_bleScanGeneration;
+            _manualMacAutoConnectTimer?.Stop();
             _watcher?.Dispose(); _manualConnectCts?.Cancel(); _connectionOperations.Cancel();
         };
     }
@@ -33,6 +45,7 @@ public partial class MainWindow
         {
             BleDiscoveryStatusText.Text = "连接操作尚未结束，请先取消或等待完成。"; return;
         }
+        _manualMacAutoConnectTimer?.Stop();
         long generation = ++_bleScanGeneration;
         _watcher?.Dispose();
         _bleScanProblem = null; _bleScanRunning = true;
@@ -132,10 +145,47 @@ public partial class MainWindow
     private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsInitialized || BleMacAddressBox is null) return;
-        // Do not overwrite the MAC being typed while a background RSSI refresh
-        // re-selects the same address.
-        if (!BleMacAddressBox.IsKeyboardFocusWithin && DeviceList.SelectedItem is DiscoveredDevice device)
-            BleMacAddressBox.Text = BleAddress.Format(device.Address);
+        if (DeviceList.SelectedItem is not DiscoveredDevice device)
+        {
+            _lastSelectedBleAddress = null;
+            return;
+        }
+        // Background RSSI refreshes replace the selected object with the same
+        // MAC. Only a genuinely different selection should refill the box or
+        // cancel an auto-connect the user prepared by editing the MAC.
+        if (_lastSelectedBleAddress == device.Address) return;
+        _lastSelectedBleAddress = device.Address;
+        if (BleMacAddressBox.IsKeyboardFocusWithin) return;
+        _manualMacAutoConnectTimer?.Stop();
+        _lastManualMacAutoConnect = null;
+        SetManualMacBoxText(BleAddress.Format(device.Address));
+    }
+
+    private void SetManualMacBoxText(string text)
+    {
+        _manualMacTextInternal = true;
+        try { BleMacAddressBox.Text = text; }
+        finally { _manualMacTextInternal = false; }
+    }
+
+    private void BleMacAddressBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsInitialized || _manualMacTextInternal || _manualMacAutoConnectTimer is null) return;
+        _manualMacAutoConnectTimer.Stop();
+        _lastManualMacAutoConnect = null;
+        if (BleAddress.TryParse(BleMacAddressBox.Text, out _))
+            _manualMacAutoConnectTimer.Start();
+    }
+
+    private void TryAutoConnectManualMac()
+    {
+        if (_manualConnectionInProgress || _otaRunning || _connectionOperations.IsBusy) return;
+        if (IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
+        if (!BleAddress.TryParse(BleMacAddressBox.Text, out ulong address)) return;
+        string formatted = BleAddress.Format(address);
+        if (string.Equals(_lastManualMacAutoConnect, formatted, StringComparison.OrdinalIgnoreCase)) return;
+        AppendLog($"MAC_AUTO_CONNECT address={formatted}", "CONNECT");
+        ConnectByManualMac();
     }
 
     private void BleMacAddressBox_KeyDown(object sender, KeyEventArgs e)
@@ -149,6 +199,7 @@ public partial class MainWindow
 
     private void ConnectByManualMac()
     {
+        _manualMacAutoConnectTimer?.Stop();
         if (IsOwcMode || IsSerialConnectionMode || IsCanMode)
         {
             ConnectionText.Text = "请先选择蓝牙通信方式，再输入 MAC 地址连接。";
@@ -158,6 +209,7 @@ public partial class MainWindow
         string text = BleMacAddressBox.Text?.Trim() ?? string.Empty;
         if (!BleAddress.TryParse(text, out ulong address))
         {
+            _lastManualMacAutoConnect = null;
             ConnectionText.ToolTip = null;
             ConnectionText.Text = "MAC 地址格式无效。请输入 6 组十六进制地址，例如 A4:C1:38:00:30:CF。";
             BleMacAddressBox.Focus();
@@ -165,7 +217,8 @@ public partial class MainWindow
             return;
         }
         string formatted = BleAddress.Format(address);
-        BleMacAddressBox.Text = formatted;
+        SetManualMacBoxText(formatted);
+        _lastManualMacAutoConnect = formatted;
         DiscoveredDevice? known = _watcher?.Snapshot(true).FirstOrDefault(d => d.Address == address)
             ?? _devices.FirstOrDefault(d => d.Address == address);
         string name = known is not null && !string.IsNullOrWhiteSpace(known.Name) ? known.Name : formatted;
