@@ -30,6 +30,9 @@ static class MainWindowExperienceTest
         var refresh = type.GetMethod("RefreshBleDeviceList", PrivateInstance)!;
         var historyBox = (CheckBox)window.FindName("ShowHistoryDevicesBox");
         var discoveryList = (ComboBox)window.FindName("DeviceList");
+        var macBox = (TextBox)window.FindName("BleMacAddressBox");
+        Check(window.FindName("BleMacAddressBox") is TextBox && window.FindName("BleMacConnectButton") is Button,
+            "两版首页提供 MAC 地址输入和按 MAC 连接");
         const ulong historical = 0x102030405060;
         catalog.ObserveSystem(historical, "BT_历史测试");
         refresh.Invoke(window, null);
@@ -69,9 +72,14 @@ static class MainWindowExperienceTest
         const ulong address = 0xAABBCCDDEEFF;
         upsert.Invoke(window, new object[] { new DiscoveredDevice(address, "BT_D0148s", -62) });
         deviceList.SelectedIndex = 0;
+        Check(macBox.Text == "AA:BB:CC:DD:EE:FF", "选择设备后 MAC 输入框显示规范地址");
         upsert.Invoke(window, new object[] { new DiscoveredDevice(address, "BT_D0148s", -48) });
         Check(deviceList.SelectedItem is DiscoveredDevice selected && selected.Address == address,
             "同一 MAC 的重复广播不会清除已选设备");
+        macBox.Text = "not-a-mac";
+        type.GetMethod("ConnectByManualMac", PrivateInstance)!.Invoke(window, null);
+        Check(((TextBlock)window.FindName("ConnectionText")).Text.Contains("MAC 地址格式无效"),
+            "无效 MAC 输入给出明确提示且不启动连接");
 
         Arrange((FrameworkElement)window.Content, new Size(1280, 850));
         GroupBox system = Descendants(window).OfType<GroupBox>()
@@ -177,21 +185,7 @@ static class MainWindowExperienceTest
         Check(((TextBlock)window.FindName("PackVoltageText")).Text=="—","手动断开与更换连接立即清空");
         type.GetMethod("InitializeAdvancedFeatures", PrivateInstance)!.Invoke(window, null);
         var hsTab = tabs.Items.OfType<TabItem>().SingleOrDefault(item => Equals(item.Header, "3520 参数"));
-        Check((hsTab is not null) == factory, "3520维护页仅在内部版开放");
-        if (hsTab is not null)
-        {
-            var hsGrid = Descendants((DependencyObject)hsTab.Content).OfType<DataGrid>().Single();
-            Check(hsGrid.Columns.Count == 5 && !hsGrid.AutoGenerateColumns && !hsGrid.CanUserAddRows,
-                "3520 参数使用明确列定义，禁止插入或隐式生成寄存器行");
-            string hsText = string.Join("|", VisibleText((DependencyObject)hsTab.Content));
-            Check(hsText.Contains("只读测量值"), "3520 页面区分测量和可写配置");
-            var hsButtons = Descendants((DependencyObject)hsTab.Content).OfType<Button>().ToArray();
-            Check(hsButtons.Any(b => Equals(b.Content, "保存整组硬件保护并读回")) &&
-                  hsButtons.Any(b => Equals(b.Content, "保存 SN")), "内部版提供3520硬件保护和SN读写入口");
-            hsButtons.Single(b => Equals(b.Content, "读取 3520 参数及基本信息")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            var hsStatus = (TextBlock)type.GetField("_hs3520Status", PrivateInstance)!.GetValue(window)!;
-            Check(hsStatus.Text.Contains("请先连接"), "3520页面未连接时不执行事务");
-        }
+        Check(hsTab is null, "3520维护页已移除，两版均不提供页面入口");
 
         window.Close();
         Console.WriteLine(_passed ? "MAIN_WINDOW_EXPERIENCE_PASS" : "MAIN_WINDOW_EXPERIENCE_FAIL");

@@ -31,7 +31,7 @@ public partial class MainWindow
             1 when error is TimeoutException => "串口已打开，未收到有效 BMS 数据。请确认供电、接线和波特率后重试。",
             1 => "串口连接失败。请检查端口、接线和波特率后重试。",
             _ when bmsReady => "蓝牙已连通，部分 BMS 数据读取失败。可等待刷新或重新连接。",
-            _ => "蓝牙连接未完成。请靠近设备、确认设备在线，再扫描并重试。"
+            _ => "蓝牙连接未完成。请靠近设备、确认设备在线且 MAC 地址正确，再扫描或直接输入 MAC 地址重试。"
         };
     }
 
@@ -65,6 +65,7 @@ public partial class MainWindow
         {
             DeviceList.Visibility = SerialBaudRateBox.Visibility = StopScanButton.Visibility = Visibility.Collapsed;
             BleDiscoveryStatusText.Visibility = Visibility.Collapsed;
+            BleManualMacPanel.Visibility = Visibility.Collapsed;
 #if BMS_FACTORY_APP
             ShowHistoryDevicesBox.Visibility = Visibility.Collapsed;
 #endif
@@ -75,6 +76,7 @@ public partial class MainWindow
         else
         {
             ScanButton.IsEnabled = ConnectButton.IsEnabled = true;
+            BleManualMacPanel.Visibility = IsSerialConnectionMode || IsCanMode ? Visibility.Collapsed : Visibility.Visible;
             ConnectionText.Text = string.Empty;
             MonitorTemperatureLabel.Text = "最高温度";
             UpdateCommunicationStatus();

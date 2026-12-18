@@ -1,5 +1,47 @@
 using System.Diagnostics;
+using System.Globalization;
 namespace BmsTool.Windows;
+
+public static class BleAddress
+{
+    public static bool TryParse(string? text, out ulong address)
+    {
+        address = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string input = text.Trim();
+        if (input.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) input = input[2..];
+        var compact = new System.Text.StringBuilder(12);
+        foreach (char ch in input)
+        {
+            if (ch is ':' or '-' || char.IsWhiteSpace(ch)) continue;
+            bool hex = ch is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if (!hex) return false;
+            compact.Append(ch);
+        }
+        if (compact.Length != 12 ||
+            !ulong.TryParse(compact.ToString(), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong parsed) ||
+            parsed == 0 || parsed == 0xFFFFFFFFFFFFUL)
+            return false;
+        address = parsed;
+        return true;
+    }
+
+    public static string Format(ulong address)
+    {
+        Span<char> result = stackalloc char[17];
+        int position = 0;
+        for (int byteIndex = 5; byteIndex >= 0; byteIndex--)
+        {
+            if (byteIndex != 5) result[position++] = ':';
+            byte value = (byte)(address >> (byteIndex * 8));
+            result[position++] = Hex(value >> 4);
+            result[position++] = Hex(value & 0x0F);
+        }
+        return new string(result);
+    }
+
+    private static char Hex(int value) => (char)(value < 10 ? '0' + value : 'A' + value - 10);
+}
 
 public enum BleDiscoverySource { Advertisement, History, Connected, SystemRecent, Selected }
 
@@ -19,6 +61,9 @@ public sealed record DiscoveredDevice(ulong Address, string Name, short Rssi)
     public bool IsNearby => Source is BleDiscoverySource.Advertisement or BleDiscoverySource.SystemRecent;
     public bool HasRecentAdvertisement => IsNearby &&
         LastSeenTimestamp is long stamp && Stopwatch.GetElapsedTime(stamp) < BleDiscoveryCatalog.Freshness;
+    public string MacText => BleAddress.Format(Address);
+    public string NameText => string.IsNullOrWhiteSpace(Name) ? "未命名设备" : Name;
+    public string SignalText => HasRecentAdvertisement && Rssi is >= -127 and < 0 ? $"{Rssi} dBm" : "—";
     public override string ToString()
     {
         string mac = Address.ToString("X12");

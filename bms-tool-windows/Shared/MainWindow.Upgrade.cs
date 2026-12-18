@@ -98,6 +98,7 @@ public partial class MainWindow
         _otaCts = new CancellationTokenSource();
         var ct = _otaCts.Token;
         ConnectButton.IsEnabled = ConnectionModeBox.IsEnabled = SerialPortList.IsEnabled = DeviceList.IsEnabled = false;
+        BleMacAddressBox.IsEnabled = BleMacConnectButton.IsEnabled = false;
         StartOtaButton.IsEnabled = OtaTargetBox.IsEnabled = OtaModeBox.IsEnabled = ExpectedVersionBox.IsEnabled = false;
         CancelOtaButton.IsEnabled = true;
         OtaProgressBar.Value = 0;
@@ -176,6 +177,7 @@ public partial class MainWindow
 
             _otaRunning = true;
             ConnectButton.IsEnabled = ConnectionModeBox.IsEnabled = SerialPortList.IsEnabled = DeviceList.IsEnabled = false;
+            BleMacAddressBox.IsEnabled = BleMacConnectButton.IsEnabled = false;
             OtaTargetBox.IsEnabled = OtaModeBox.IsEnabled = ExpectedVersionBox.IsEnabled = false;
             await StopRuntimeLogsForOtaAsync();
             _pollTimer.Stop();
@@ -260,6 +262,7 @@ public partial class MainWindow
             _otaCts = null;
             _otaRunning = false;
             ConnectButton.IsEnabled = ConnectionModeBox.IsEnabled = SerialPortList.IsEnabled = DeviceList.IsEnabled = true;
+            BleMacAddressBox.IsEnabled = BleMacConnectButton.IsEnabled = ConnectionModeBox.SelectedIndex == 0;
             OtaTargetBox.IsEnabled = OtaModeBox.IsEnabled = ExpectedVersionBox.IsEnabled = true;
             StartOtaButton.IsEnabled = true;
             CancelOtaButton.IsEnabled = false;

@@ -7,6 +7,14 @@ static class BleDiscoveryTest
     public static async Task Main()
     {
         const ulong mac = 0xA4C138A0EB83;
+        Check(BleAddress.Format(mac) == "A4:C1:38:A0:EB:83", "蓝牙 MAC 统一显示为大写冒号格式");
+        foreach (string text in new[] { "A4:C1:38:A0:EB:83", "a4-c1-38-a0-eb-83", "A4C138A0EB83", " A4 C1 38 A0 EB 83 ", "0xA4C138A0EB83" })
+            Check(BleAddress.TryParse(text, out ulong parsed) && parsed == mac, "可解析常见 MAC 格式：" + text);
+        foreach (string text in new[] { "", "A4:C1:38:A0:EB", "A4:C1:38:A0:EB:8G", "00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "A4:C1:38:A0:EB:83:00" })
+            Check(!BleAddress.TryParse(text, out _), "拒绝无效 MAC：" + text);
+        Check(new DiscoveredDevice(mac, "", 0).NameText == "未命名设备" &&
+              new DiscoveredDevice(mac, "BT_TEST", -50) { LastSeenUtc = DateTimeOffset.UtcNow, LastSeenTimestamp = System.Diagnostics.Stopwatch.GetTimestamp() }
+                  .SignalText == "-50 dBm", "设备列表显示名称与信号");
         var clock = new ManualClock();
         var list = new BleDiscoveryCatalog(clock);
         list.ObserveSystem(mac, "BT_历史");

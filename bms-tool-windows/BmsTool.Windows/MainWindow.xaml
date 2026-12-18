@@ -229,6 +229,20 @@
                                             </Grid.ColumnDefinitions>
                                             <ComboBox x:Name="DeviceList" Grid.ColumnSpan="2" Height="30"
                                                       ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="2,1">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding NameText}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding MacText}" Margin="12,0,0,0" Foreground="#555555"/>
+                                                            <TextBlock Grid.Column="2" Text="{Binding SignalText}" Margin="12,0,0,0" Foreground="#555555" MinWidth="54" TextAlignment="Right"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
                                                 <ComboBox.GroupStyle>
                                                     <GroupStyle>
                                                         <GroupStyle.HeaderTemplate>
@@ -253,6 +267,22 @@
                                                 <ComboBoxItem Content="A1.3.3"/>
                                                 <ComboBoxItem Content="锂神（含本项目扩展）"/>
                                             </ComboBox>
+                                        </Grid>
+                                        <Grid x:Name="BleManualMacPanel" Margin="0,4,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="MAC" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <TextBox x:Name="BleMacAddressBox" Grid.Column="1" Height="28" VerticalContentAlignment="Center"
+                                                     ToolTip="输入蓝牙 MAC，例如 A4:C1:38:00:30:CF；无需搜索即可直接连接"
+                                                     AutomationProperties.Name="蓝牙 MAC 地址"
+                                                     KeyDown="BleMacAddressBox_KeyDown"/>
+                                            <Button x:Name="BleMacConnectButton" Grid.Column="2" Content="按 MAC 连接"
+                                                    Style="{StaticResource CustomerButton}" Margin="6,0,0,0"
+                                                    Click="BleMacConnectButton_Click"
+                                                    ToolTip="不搜索，直接按输入的 MAC 地址连接"/>
                                         </Grid>
                                         <DockPanel Margin="0,4,0,0" LastChildFill="False">
                                             <Button x:Name="CancelConnectionButton" DockPanel.Dock="Right" Content="取消连接" Click="CancelConnection_Click"

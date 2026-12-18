@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 namespace BmsTool.Windows;
 
@@ -16,6 +18,7 @@ public partial class MainWindow
     {
         var view = System.Windows.Data.CollectionViewSource.GetDefaultView(_devices);
         view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(DiscoveredDevice.Category)));
+        DeviceList.SelectionChanged += DeviceList_SelectionChanged;
         _bleListTimer.Tick += (_, _) => RefreshBleDeviceList();
         Loaded += (_, _) => _bleListTimer.Start();
         Closed += (_, _) =>
@@ -64,16 +67,21 @@ public partial class MainWindow
         if (_bleWindowClosed || !IsInitialized || BleDiscoveryStatusText is null) return;
         bool serial = IsSerialConnectionMode || IsCanMode || IsOwcMode;
         BleDiscoveryStatusText.Visibility = serial ? Visibility.Collapsed : Visibility.Visible;
+        BleManualMacPanel.Visibility = BleDiscoveryStatusText.Visibility;
 #if BMS_FACTORY_APP
         ShowHistoryDevicesBox.Visibility = BleDiscoveryStatusText.Visibility;
 #endif
         if (serial) return;
+        ScanButton.IsEnabled = !_bleScanRunning && !_manualConnectionInProgress &&
+            !_connectionOperations.IsBusy && !_otaRunning;
+        StopScanButton.IsEnabled = _bleScanRunning;
 #if BMS_FACTORY_APP
         var all = _watcher?.Snapshot(true) ?? Array.Empty<DiscoveredDevice>();
         var visible = all.Where(d => d.IsNearby || ShowHistoryDevicesBox.IsChecked == true).ToList();
 #else
         var visible = _watcher?.Snapshot().ToList() ?? new List<DiscoveredDevice>();
 #endif
+        int nearbyCount = visible.Count(d => d.IsNearby);
         if (_connectionMode == ConnectionMode.Ble && _connectedAddress is ulong active && _bmsTransport?.IsConnected == true)
         {
             visible.RemoveAll(d => d.Address == active);
@@ -105,15 +113,74 @@ public partial class MainWindow
         string state = _bleScanRunning && _watcher?.IsDiscoveryAvailable == true
             ? (_watcher.IsBroadcastAvailable ? "正在搜索附近设备" : "正在通过系统广播更新搜索（原始广播接口不可用）")
             : _bleScanProblem ?? "搜索已停止";
-        BleDiscoveryStatusText.Text = $"{state}\n最近12秒确认发现：{nearby}台；历史记录：{history}台。历史记录不代表在线。";
+        BleDiscoveryStatusText.Text = $"{state}\n最近12秒确认发现：{nearby}台；历史记录：{history}台。历史记录不代表在线。\n也可直接输入 MAC 地址连接，无需先搜索。";
         BleDiscoveryStatusText.ToolTip = BleDiscoveryStatusText.Text;
 #else
-        BleDiscoveryStatusText.Text = _bleScanProblem ?? (_bleScanRunning ? "正在搜索蓝牙设备…" : "");
+        BleDiscoveryStatusText.Text = _bleScanProblem is not null ? _bleScanProblem :
+            _bleScanRunning && _watcher is not null
+                ? $"正在搜索附近蓝牙设备，最近 12 秒发现 {nearbyCount} 台。\n可在列表中明确选择后点击“连接”，或直接输入 MAC 地址连接。"
+                : _watcher is null
+                    ? "尚未搜索附近设备。可点击“搜索”，或直接输入 MAC 地址连接。"
+                    : $"搜索已停止，最近 12 秒发现 {nearbyCount} 台（约 12 秒后过期）。\n可重新搜索，或直接输入 MAC 地址连接。";
+        BleDiscoveryStatusText.ToolTip = BleDiscoveryStatusText.Text;
 #endif
     }
 #if BMS_FACTORY_APP
     private void ShowHistoryDevices_Changed(object sender, RoutedEventArgs e) => RefreshBleDeviceList();
 #endif
+
+    private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsInitialized || BleMacAddressBox is null) return;
+        // Do not overwrite the MAC being typed while a background RSSI refresh
+        // re-selects the same address.
+        if (!BleMacAddressBox.IsKeyboardFocusWithin && DeviceList.SelectedItem is DiscoveredDevice device)
+            BleMacAddressBox.Text = BleAddress.Format(device.Address);
+    }
+
+    private void BleMacAddressBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        ConnectByManualMac();
+    }
+
+    private void BleMacConnectButton_Click(object sender, RoutedEventArgs e) => ConnectByManualMac();
+
+    private void ConnectByManualMac()
+    {
+        if (IsOwcMode || IsSerialConnectionMode || IsCanMode)
+        {
+            ConnectionText.Text = "请先选择蓝牙通信方式，再输入 MAC 地址连接。";
+            return;
+        }
+        if (_otaRunning || _manualConnectionInProgress) return;
+        string text = BleMacAddressBox.Text?.Trim() ?? string.Empty;
+        if (!BleAddress.TryParse(text, out ulong address))
+        {
+            ConnectionText.ToolTip = null;
+            ConnectionText.Text = "MAC 地址格式无效。请输入 6 组十六进制地址，例如 A4:C1:38:00:30:CF。";
+            BleMacAddressBox.Focus();
+            BleMacAddressBox.SelectAll();
+            return;
+        }
+        string formatted = BleAddress.Format(address);
+        BleMacAddressBox.Text = formatted;
+        DiscoveredDevice? known = _watcher?.Snapshot(true).FirstOrDefault(d => d.Address == address)
+            ?? _devices.FirstOrDefault(d => d.Address == address);
+        string name = known is not null && !string.IsNullOrWhiteSpace(known.Name) ? known.Name : formatted;
+        var target = new DiscoveredDevice(address, name, known?.Rssi ?? 0)
+        {
+            Source = BleDiscoverySource.Selected,
+            LastSeenUtc = null,
+            LastSeenTimestamp = null
+        };
+        UpsertDevice(target);
+        DeviceList.SelectedItem = target;
+        AppendLog($"MAC_DIRECT_CONNECT address={formatted}; name='{name}'", "CONNECT");
+        // Reuse the edition-specific explicit-selection connection flow.
+        ConnectButton_Click(this, new RoutedEventArgs());
+    }
     private async void CancelConnection_Click(object sender, RoutedEventArgs e)
     {
         CancelConnectionButton.IsEnabled = false;
