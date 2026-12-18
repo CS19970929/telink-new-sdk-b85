@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 namespace BmsTool.Windows;
@@ -24,7 +25,8 @@ public partial class MainWindow
         view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(DiscoveredDevice.Category)));
         DeviceList.SelectionChanged += DeviceList_SelectionChanged;
         BleMacAddressBox.TextChanged += BleMacAddressBox_TextChanged;
-        _manualMacAutoConnectTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        PreviewTextInput += Window_PreviewTextInput;
+        _manualMacAutoConnectTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _manualMacAutoConnectTimer.Tick += (_, _) =>
         {
             _manualMacAutoConnectTimer?.Stop();
@@ -204,6 +206,29 @@ public partial class MainWindow
         e.Handled = true;
         ConnectByManualMac();
     }
+
+    private void Window_PreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (_bleWindowClosed || _otaRunning ||
+            IsOwcMode || IsSerialConnectionMode || IsCanMode) return;
+        if (MainTabs is null || !ReferenceEquals(MainTabs.SelectedItem, RealtimeTab)) return;
+        if (Keyboard.FocusedElement is DependencyObject focused && IsEditableKeyboardTarget(focused)) return;
+        if (string.IsNullOrEmpty(e.Text)) return;
+        AppendScannerMacText(e.Text);
+        e.Handled = true;
+    }
+
+    private void AppendScannerMacText(string text)
+    {
+        BleMacAddressBox.Focus();
+        if (!string.IsNullOrEmpty(BleMacAddressBox.Text)) SetManualMacBoxText(string.Empty);
+        BleMacAddressBox.AppendText(text);
+        BleMacAddressBox.CaretIndex = BleMacAddressBox.Text.Length;
+    }
+
+    private static bool IsEditableKeyboardTarget(DependencyObject focused) =>
+        focused is TextBoxBase or PasswordBox ||
+        focused is ComboBox { IsEditable: true };
 
     private void BleMacConnectButton_Click(object sender, RoutedEventArgs e) => ConnectByManualMac();
 

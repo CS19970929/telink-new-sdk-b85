@@ -240,9 +240,9 @@ public partial class MainWindow : Window
                 AppendLog($"用户发起串口连接；port={serial.PortName}; baud={baudRate}; format=8N1", "CONNECT");
                 await ConnectSerialInternalAsync(serial.PortName, baudRate, _manualConnectCts.Token);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshIdentityAsync(_manualConnectCts.Token);
+                await RefreshIdentityAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshBatteryAsync(_manualConnectCts.Token);
+                await RefreshBatteryAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 StartAutomaticRefresh();
                 ConnectionText.Text = IsCanMode ? $"已连接：{_connectedName} · 250 kbit/s" : $"已连接：{serial.PortName} · {baudRate} 8N1";
                 return;
@@ -272,9 +272,9 @@ public partial class MainWindow : Window
             if (applicationReady)
             {
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshIdentityAsync(_manualConnectCts.Token);
+                await RefreshIdentityAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 _manualConnectCts.Token.ThrowIfCancellationRequested();
-                await RefreshBatteryAsync(_manualConnectCts.Token);
+                await RefreshBatteryAsync(_manualConnectCts.Token, includeOptionalViews: false);
                 StartAutomaticRefresh();
                 ConnectionText.Text = $"已连接：{_connectedName}";
             }
@@ -417,7 +417,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError("读取设备信息失败", ex); }
     }
 
-    private async Task<DeviceIdentity> RefreshIdentityAsync(CancellationToken ct = default)
+    private async Task<DeviceIdentity> RefreshIdentityAsync(CancellationToken ct = default, bool includeOptionalViews = true)
     {
         long generation = _connectionGeneration;
         var bms = _bms ?? throw new InvalidOperationException("BMS 未连接。");
@@ -429,7 +429,8 @@ public partial class MainWindow : Window
             : _connectedName;
         DeviceIdentity id = await bms.ReadIdentityAsync(fallbackMac, fallbackName, ct);
         var build = await bms.TryReadFirmwareBuildIdentityAsync(ct);
-        await RefreshOptionalDeviceViewAsync("设备时间",()=>RefreshDeviceClockAsync(bms, ct));
+        if (includeOptionalViews)
+            await RefreshOptionalDeviceViewAsync("设备时间",()=>RefreshDeviceClockAsync(bms, ct));
         if (generation != _connectionGeneration || !ReferenceEquals(bms, _bms)) return id;
         SetMosIdentity(bms, id);
         UpdateParameterProfileUi();
@@ -444,7 +445,7 @@ public partial class MainWindow : Window
         return id;
     }
 
-    private async Task RefreshBatteryAsync(CancellationToken ct = default)
+    private async Task RefreshBatteryAsync(CancellationToken ct = default, bool includeOptionalViews = true)
     {
         long generation = _connectionGeneration;
         var bms = _bms ?? throw new InvalidOperationException("BMS 未连接。");
@@ -460,7 +461,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(bms, _bms)) return;
         EnsureCurrentConnection(bms, generation);
         ApplyBatterySnapshot(snapshot);
-        if (bms.UsesC060Protocol) return;
+        if (bms.UsesC060Protocol || !includeOptionalViews) return;
         ct.ThrowIfCancellationRequested();
         await RefreshOptionalDeviceViewAsync("MOS许可",()=>RefreshMosControlStateAsync(bms, ct));
         ct.ThrowIfCancellationRequested();

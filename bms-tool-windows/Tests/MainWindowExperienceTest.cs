@@ -89,6 +89,10 @@ static class MainWindowExperienceTest
         macBox.Text = "A4:C1:38:00:30:CF";
         type.GetMethod("PrepareManualMacInputForNextScan", PrivateInstance)!.Invoke(window, null);
         Check(macBox.Text == "", "触发连接后自动清空 MAC 输入框，下一台无需手动删除");
+        type.GetMethod("AppendScannerMacText", PrivateInstance)!.Invoke(window, new object[] { "A4:C1:38:00:30:CF" });
+        Check(macBox.Text == "A4:C1:38:00:30:CF" && autoTimer.IsEnabled,
+            "窗口级扫码输入会重定向到 MAC 输入框并安排自动连接");
+        macBox.Text = "";
 
         Arrange((FrameworkElement)window.Content, new Size(1280, 850));
         GroupBox system = Descendants(window).OfType<GroupBox>()
