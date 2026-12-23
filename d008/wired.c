@@ -29,7 +29,8 @@ static uint32_t last_uart_ms, uart_tx_ms;
 static uint8_t uart_stream[512];
 static unsigned uart_size;
 static bool uart_waiting;
-enum { UART_FRAME_MAX=RTU_MAX_ADU, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50 };
+enum { UART_FRAME_MAX=RTU_MAX_ADU, UART_PARTIAL_MS=5, UART_IDLE_MS=10000, UART_TX_MS=50,
+       UART_ENTRY_EDGE_WINDOW_TICKS=40000, UART_ENTRY_EDGES=3 };
 #endif
 static uint32_t last_cell_ms;
 static volatile uint32_t frame_due;

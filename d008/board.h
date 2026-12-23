@@ -5,7 +5,7 @@
 
 /* 1: allow automatic one-wire/UART switching; 0: one-wire only. */
 #ifndef D008_ENABLE_UART_MODE
-#define D008_ENABLE_UART_MODE 0
+#define D008_ENABLE_UART_MODE 1
 #endif
 #define CLOCK_SYS_CLOCK_HZ 16000000
 #define BLE_APP_PM_ENABLE 1
