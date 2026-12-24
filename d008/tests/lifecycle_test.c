@@ -24,7 +24,7 @@ static uint32_t ms, fail_read_once;
 static bool powered, fail_setup, fail_verify, queued_ota, busy_ota, blackout_log, deny_writes;
 static bool connected, terminate, power_cut, fail_off, fail_drive_once;
 static bool wrote_config, write_before_setup, fail_verify_log;
-static bool advertising=true;
+static bool advertising=true, load_removed, charger_present, wired_active;
 uint8_t device_address[6];
 
 bool nor_read(uint32_t at,void *data,unsigned n)
@@ -96,7 +96,7 @@ bool dvc_read(uint8_t reg,uint8_t *data,uint8_t n)
     unsigned fet=((drive&3u)==3u?CHARGE:0) | ((drive>>2)==3u?DISCHARGE:0);
     if (reg==0 && (n==7 || n==9)) {
         memset(data,0,n);
-        data[0]=chip[0]; data[1]=0x50;
+        data[0]=chip[0]; data[1]=0x50|(charger_present?0x80u:0u);
         uint32_t bits=(uint32_t)cc2&0xfffffu;
         data[4]=bits>>12; data[5]=bits>>4; data[6]=(bits<<4)|fet;
         if (n==9) {
@@ -147,7 +147,7 @@ bool dvc_set(uint8_t reg,uint8_t value,uint8_t mask)
 
 uint32_t pm_get_32k_tick(void) {return ms*32u;}
 void gpio_write(unsigned pin,unsigned value) {if (pin==GPIO_PC4 && !value) power_cut=true;}
-unsigned gpio_read(unsigned pin) {(void)pin;return 0;}
+unsigned gpio_read(unsigned pin) {return pin==GPIO_PB1 && load_removed;}
 void start_reboot(void) {assert(0);}
 void cpu_set_gpio_wakeup(unsigned pin,unsigned level,unsigned enabled) {(void)pin;(void)level;(void)enabled;}
 void cpu_sleep_wakeup(unsigned mode,unsigned source,unsigned tick) {(void)mode;(void)source;(void)tick;}
@@ -158,9 +158,14 @@ void bls_ll_terminateConnection(unsigned reason) {(void)reason;terminate=true;}
 unsigned blc_ll_getCurrentState(void) {return connected?BLS_LINK_STATE_CONN:0;}
 void blt_sdk_main_loop(void) {}
 void wired_stop(void) {}
-bool wired_busy(void) {return false;}
+bool wired_busy(void) {return wired_active;}
 bool wired_reply_pending(void) {return false;}
 bool product_radio_reply_pending(void) {return false;}
+bool product_radio_connected(void) {return connected;}
+void product_radio_set_advertising(bool enable)
+{
+    advertising=enable;
+}
 bool update_active(void) {return busy_ota;}
 bool update_preparing(void) {return queued_ota;}
 
@@ -442,7 +447,7 @@ static void sleep_test(const char *name)
         assert(device.valid && !power_cut);
         samples_for(1000);
     } else {
-        cell_mv=2700;
+        cell_mv=2550;
         chip[0]|=CUV;
         samples_for(179200);
         assert(device.valid && !power_cut);
@@ -450,7 +455,7 @@ static void sleep_test(const char *name)
         cell_mv=3200;
         samples_for(1400);
         assert(!(device.control.hw_faults&CUV));
-        cell_mv=2700;
+        cell_mv=2550;
         chip[0]|=CUV;
         set_current(-200);
         samples_for(180400);
@@ -654,9 +659,84 @@ static void save_policy_test(void)
     puts("PASS save policy: automatic log/SOC flash writes allowed while connected");
 }
 
+static void idle_adv_test(void)
+{
+    memset(flash,255,sizeof(flash));
+    Config c, unused;
+    config_defaults(&c,16,false);
+    assert(store_open_config(&unused)==STORE_BLANK && store_append(CONFIG_DATA,&c,sizeof(c)));
+    Soc prior={0};
+    soc_manual(&prior,&c,70,0);
+    SocSnapshot saved=soc_snapshot(&prior,&c);
+    assert(store_open(SOC_DATA,NULL,sizeof(saved))==STORE_BLANK && store_append(SOC_DATA,&saved,sizeof(saved)));
+    assert(store_open_log()==STORE_BLANK && store_log_append(0x55ab));
+    load_removed=true;
+    powered=true;
+    device_init();
+    run_for(1000);
+    assert(device.valid && drive==15 && advertising && !device_idle());
+    run_for(30000);
+    assert(advertising && !device_idle());
+    run_for(31000);
+    assert(!advertising && device_idle() && drive==15 && device.valid);
+
+    set_current(-500);
+    samples_for(200);
+    assert(advertising && !device_idle() && drive==15);
+    set_current(0);
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    set_current(500);
+    samples_for(200);
+    assert(advertising && !device_idle());
+    set_current(0);
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    load_removed=false;
+    run_for(5);
+    assert(advertising && !device_idle());
+    load_removed=true;
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    charger_present=true;
+    samples_for(200);
+    assert(advertising && !device_idle());
+    charger_present=false;
+    samples_for(200);
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    wired_active=true;
+    run_for(5);
+    assert(advertising && !device_idle());
+    wired_active=false;
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    connected=true;
+    run_for(61000);
+    assert(advertising && !device_idle());
+    connected=false;
+    run_for(61000);
+    assert(!advertising && device_idle());
+
+    sample_error=true;
+    samples_for(200);
+    assert(advertising && !device_idle());
+    sample_error=false;
+    samples_for(200);
+    run_for(61000);
+    assert(!advertising && device_idle() && drive==15 && device.valid);
+    puts("PASS idle-adv: timeout, charge/discharge/load/charger/wire/connect/sample wake and restore");
+}
+
 int main(int argc,char **argv)
 {
     if (argc>1 && !strcmp(argv[1],"save-policy")) {save_policy_test();return 0;}
+    if (argc>1 && !strcmp(argv[1],"idle-adv")) {idle_adv_test();return 0;}
     if (argc>1 && !strcmp(argv[1],"updates")) {deployment_updates_test();return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-refresh")) {defaults_test(true,false);return 0;}
     if (argc>1 && !strcmp(argv[1],"defaults-refresh-sleep")) {defaults_test(true,true);return 0;}

@@ -21,19 +21,38 @@ static bool sleep_allowed(void)
     return !wired_busy() && !device_busy() && !product_radio_request_pending();
 }
 
+static bool guard_allows(uint32_t deadline,uint32_t now)
+{
+    unsigned guard_us=g_pm_early_wakeup_time_us.min;
+    if (guard_us<3000u) guard_us=3000u;
+    int32_t guard_ticks=guard_us*(TICKS_PER_MS/1000u);
+    return (int32_t)(deadline-now)>guard_ticks;
+}
 static int before_suspend(void)
 {
     if (!sleep_allowed() || !wired_prepare_suspend()) return 0;
     uint32_t now=clock_time();
-    unsigned guard_us=g_pm_early_wakeup_time_us.min;
-    if (guard_us<3000u) guard_us=3000u;
-    int32_t guard_ticks=guard_us*(TICKS_PER_MS/1000u);
-    if (!sleep_allowed() || (int32_t)(scheduled-now)<=guard_ticks ||
-        (int32_t)(bls_pm_getSystemWakeupTick()-now)<=guard_ticks) {
+    if (!sleep_allowed() || !guard_allows(scheduled,now) ||
+        !guard_allows(bls_pm_getSystemWakeupTick(),now)) {
         wired_cancel_suspend();
         return 0;
     }
     return 1;
+}
+static void idle_suspend(uint32_t next)
+{
+    if (!device_idle() || blc_ll_getCurrentState()!=BLS_LINK_STATE_IDLE) return;
+    if (!sleep_allowed() || !wired_prepare_suspend()) return;
+    if (!guard_allows(next,clock_time())) {
+        wired_cancel_suspend();
+        return;
+    }
+    /* 关闭广播后状态为 IDLE，SDK 不再接管休眠，需手工 Suspend。 */
+    cpu_sleep_wakeup(SUSPEND_MODE, PM_WAKEUP_PAD|PM_WAKEUP_TIMER, next);
+    rf_drv_ble_init();
+    rf_set_power_level_index(RF_POWER_P0dBm);
+    ++suspend_wakes;
+    wired_cancel_suspend();
 }
 static void sleep_exit(u8 evt,u8 *data,int n)
 {
@@ -74,12 +93,14 @@ _attribute_ram_code_ int main(void)
             device_measure(ms);
         }
         if (!device_service(ms)) continue;
-        if (due) gpio_toggle(D008_RUN_LED_PIN);
+        if (device_idle()) gpio_write(D008_RUN_LED_PIN,0);
+        else if (due) gpio_toggle(D008_RUN_LED_PIN);
         wired_poll(ms); product_radio_poll(ms);
         bls_pm_setSuspendMask(sleep_allowed()?(SUSPEND_ADV|SUSPEND_CONN):SUSPEND_DISABLE);
         uint32_t next=wired_wakeup(phase+SAMPLE_TICKS);
         if (next!=scheduled || wake_due) {
             scheduled=next; wake_due=false; bls_pm_setAppWakeupLowPower(next,1);
         }
+        idle_suspend(next);
     }
 }

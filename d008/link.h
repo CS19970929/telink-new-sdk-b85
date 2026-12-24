@@ -8,6 +8,8 @@ void product_radio_start(void); /* device_init 返回后无条件开启广播。
 void product_radio_poll(uint32_t ms);
 bool product_radio_reply_pending(void);
 bool product_radio_request_pending(void);
+bool product_radio_connected(void);
+void product_radio_set_advertising(bool enable);
 void wired_init(void);
 void wired_irq(void);
 void wired_poll(uint32_t ms);

@@ -20,6 +20,7 @@ CASES = {
     "policy": ["product"], "lifecycle": LIFECYCLE_UNITS, "lifecycle_updates": LIFECYCLE_UNITS,
     "lifecycle_preserve": LIFECYCLE_UNITS, "lifecycle_refresh": LIFECYCLE_UNITS,
     "lifecycle_dirty_refresh": LIFECYCLE_UNITS,
+    "lifecycle_idle": LIFECYCLE_UNITS,
     "storage": ["store", "product"], "history": ["history"],
     "radio": ["product"],
 }
@@ -58,6 +59,8 @@ def main():
             if name in ("lifecycle_refresh", "lifecycle_dirty_refresh"):
                 policy = ["-DD008_REFRESH_DEFAULTS=1", "-DD008_BUILD_ID=17u",
                           f"-DD008_BUILD_DIRTY={int(name == 'lifecycle_dirty_refresh')}", "-DD008_CAPACITY_DAH=240"]
+            if name == "lifecycle_idle":
+                policy = ["-DD008_IDLE_ADV_OFF_MINUTES=1"]
             if case == "afe":
                 policy = [f"-DD008_ENABLE_ZERO_CALIBRATION={int(name == 'afe_zero_enabled')}"]
             if case == "dvc_profile":
@@ -72,6 +75,8 @@ def main():
                             *[str(ROOT / (unit + ".c")) for unit in units], "-o", str(exe)],
                            cwd=out, env=env, check=True)
             scenarios = LIFECYCLE_SCENARIOS if name == "lifecycle" else ((),)
+            if name == "lifecycle_idle":
+                scenarios = (("idle-adv",),)
             if name == "lifecycle_updates":
                 scenarios = (("updates",),)
             if name in ("lifecycle_preserve", "lifecycle_dirty_refresh"):

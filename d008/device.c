@@ -18,6 +18,11 @@ static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms;
 static Sleep sleep_state;
 static uint32_t service_ms, command_shutdown_ms;
+#if D008_IDLE_ADV_OFF_MS > 0
+enum { IDLE_DRIVE_BOTH_ON = 0x0f };
+static uint32_t idle_since_ms;
+static bool idle_tracking, idle_advertising_off;
+#endif
 /* 仅实际写入后检查备用空间，避免启动空闲时预擦除。 */
 static uint8_t space_pending;
 enum { CONFIG_HOLD_MS=1200 };
@@ -373,6 +378,51 @@ bool device_busy(void)
         mode==RECONFIGURING || mode>=SHUTDOWN_SAVE;
 }
 
+#if D008_IDLE_ADV_OFF_MS > 0
+static bool idle_eligible(void)
+{
+    return mode==SAMPLING && device.configured && device.valid &&
+        !device.afe_fault && !device.control.temp_fault &&
+        device.sample.ma==0 && !device.sample.charger && !device.sample.alarms &&
+        control_third(&device.control)==0 &&
+        device.outputs.drive==IDLE_DRIVE_BOTH_ON && !device.outputs.reverse_modes &&
+        (device.sample.fet&(CHARGE|DISCHARGE))==(CHARGE|DISCHARGE) &&
+        gpio_read(GPIO_PB1)!=0 && !product_radio_connected() &&
+        !wired_busy() && !device_busy();
+}
+
+/* 空闲省电只关闭广播，采样、AFE 保护、MOS 和 SOC 周期保持不变。 */
+static void service_idle(uint32_t ms)
+{
+    if (mode>=SHUTDOWN_SAVE) return;
+    if (!idle_eligible()) {
+        idle_tracking=false;
+        if (idle_advertising_off) {
+            idle_advertising_off=false;
+            product_radio_set_advertising(true);
+        }
+        return;
+    }
+    if (!idle_tracking) {
+        idle_tracking=true;
+        idle_since_ms=ms;
+    } else if (!idle_advertising_off &&
+               ms-idle_since_ms>=D008_IDLE_ADV_OFF_MS) {
+        idle_advertising_off=true;
+        product_radio_set_advertising(false);
+    }
+}
+#endif
+
+bool device_idle(void)
+{
+#if D008_IDLE_ADV_OFF_MS > 0
+    return idle_advertising_off;
+#else
+    return false;
+#endif
+}
+
 bool device_request_shutdown(uint32_t ms)
 {
     if (mode>=SHUTDOWN_SAVE || ota_in_progress()) return false;
@@ -542,6 +592,9 @@ bool device_service(uint32_t ms)
     service_ms=ms;
     if (config_holding && ms-config_hold_ms>=CONFIG_HOLD_MS) config_holding=false;
     if (mode==SHUTDOWN) return false;
+#if D008_IDLE_ADV_OFF_MS > 0
+    service_idle(ms);
+#endif
     if (ota_in_progress()) return true;
     if (mode==SHUTDOWN_SAVE) {
         powerdown_poll(ms);
@@ -703,6 +756,10 @@ static void powerdown(uint32_t ms)
     shutdown_ms=ms;
     shutdown_attempt_ms=ms-SHUTDOWN_RETRY_MS;
     mode=SHUTDOWN_SAVE;
+#if D008_IDLE_ADV_OFF_MS > 0
+    idle_tracking=false;
+    idle_advertising_off=false;
+#endif
     command_shutdown_pending=false;
     gpio_write(D008_RUN_LED_PIN,0);
     device.valid=device.hw_applied=false;

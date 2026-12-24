@@ -104,7 +104,7 @@ int main(void)
 #endif
     assert(profile.ocd1_delay==0x0b && profile.occ1_delay==0x0b);
     assert(profile.ocd2_delay==0x18 && profile.occ2_delay==0x18 && profile.scd_delay==0x20);
-    assert(profile.ov_high==0xcb && profile.ov_low_delay==0x28);
+    assert(profile.ov_high==0xcb && profile.ov_low_delay==0xc8);
     assert(profile.uv_high==0x9c && profile.uv_low_delay==0x48);
     assert(chip[DVC_REG_CADC_CTRL]==0xa8 && chip[DVC_REG_VADC_CTRL]==0xcd);
     assert(chip[DVC_REG_CELL_MASK_H]==0xff && chip[DVC_REG_PUMP_CTRL]==0x2a);

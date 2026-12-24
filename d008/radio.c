@@ -236,6 +236,11 @@ void product_radio_start(void)
     bls_ll_setAdvEnable(BLC_ADV_ENABLE);
 }
 bool product_radio_request_pending(void) {return request_size!=0 || update_preparing();}
+bool product_radio_connected(void) {return blc_ll_getCurrentState()==BLS_LINK_STATE_CONN;}
+void product_radio_set_advertising(bool enable)
+{
+    bls_ll_setAdvEnable(enable?BLC_ADV_ENABLE:BLC_ADV_DISABLE);
+}
 
 bool product_radio_reply_pending(void)
 {

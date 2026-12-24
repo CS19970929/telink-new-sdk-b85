@@ -620,6 +620,7 @@ AfeResult afe_sample(const Config *c, uint32_t ms, Sample *out)
         }
     }
     next.alarms = header[0];
+    next.charger = (header[1] & DVC_STATUS_CHARGER) != 0;
     next.fet = header[6] & DVC_FET_MAIN_FEEDBACK;
     next.raw_ma=raw_current(header);
     next.calibrated_ma=calibrated_current(c,next.raw_ma);

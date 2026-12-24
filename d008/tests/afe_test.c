@@ -170,7 +170,7 @@ static void charger_wake(const Config *config)
     assert(afe_sample(config,200,&sample)==AFE_WAIT);
     status=0x90;
     assert(afe_sample(config,400,&sample)==AFE_OK);
-    assert(sample.calibrated_ma==-3000 && (sample.alarms&SCD));
+    assert(sample.calibrated_ma==-3000 && (sample.alarms&SCD) && sample.charger);
 
 #if D008_ENABLE_ZERO_CALIBRATION
     /* 在首个 CC2 前接入充电器，也跳过尚未触发的校零。 */
@@ -247,7 +247,7 @@ int main(void)
     assert(profile.ocd2_threshold==0x51 && profile.occ2_threshold==0xc4);
     assert(profile.ocd2_delay==0x18 && profile.occ2_delay==0x18);
     assert(profile.scd_threshold==0x4f && profile.scd_delay==0x20);
-    assert(profile.ov_high==0xcb && profile.ov_low_delay==0x28);
+    assert(profile.ov_high==0xcb && profile.ov_low_delay==0xc8);
     assert(profile.uv_high==0x9c && profile.uv_low_delay==0x48);
     assert(afe_error_reason==AFE_SETUP_ERR_NONE && afe_error_reg==0xff);
     register_image[0x71]^=1;

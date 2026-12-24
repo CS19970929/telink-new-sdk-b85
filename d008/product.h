@@ -22,6 +22,15 @@ enum { D008_BLE_NAME_MAX_BYTES=24, D008_BLE_SUFFIX_MAX_BYTES=10 };
 #if D008_ENABLE_ZERO_CALIBRATION != 0 && D008_ENABLE_ZERO_CALIBRATION != 1
 #error D008_ENABLE_ZERO_CALIBRATION must be 0 or 1
 #endif
+/* 静置进入空闲省电态并关闭广播的时间；0 禁用该省电行为。 */
+#ifndef D008_IDLE_ADV_OFF_MINUTES
+#define D008_IDLE_ADV_OFF_MINUTES 10u
+#endif
+#if D008_IDLE_ADV_OFF_MINUTES > 0
+#define D008_IDLE_ADV_OFF_MS (D008_IDLE_ADV_OFF_MINUTES * 60000UL)
+#else
+#define D008_IDLE_ADV_OFF_MS 0UL
+#endif
 enum { OV, UV, PACK_OV, PACK_UV, CHARGE_OC, DISCHARGE_OC, CHARGE_HOT,
        CHARGE_COLD, DISCHARGE_HOT, DISCHARGE_COLD, MOS_HOT, CELL_DELTA, SOC_LOW, LIMIT_COUNT };
 typedef struct {
@@ -54,6 +63,7 @@ typedef struct {
     uint32_t sum_mv;
     int32_t raw_ma, calibrated_ma, ma;
     uint8_t alarms, fet, min_index, max_index, temp_faults;
+    bool charger;
 } Sample;
 
 bool limit_low(unsigned index);
