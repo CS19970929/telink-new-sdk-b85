@@ -641,12 +641,17 @@ static void save_policy_test(void)
     connected=true;
     unsigned stored=store_events();
     history_note(9,ms);
-    run_for(2000);
-    assert(store_events()==stored); /* BLE 连接时延后日志落盘 */
-    connected=false;
     run_for(1000);
-    assert(store_events()>stored);
-    puts("PASS save policy: automatic log flush, 1% SOC save and BLE-safe deferral");
+    assert(store_events()>stored); /* BLE 连接时允许日志页写 */
+    SocSnapshot connected_saved=saved;
+    set_current(500);
+    samples_for(8000);
+    set_current(0);
+    run_for(1000);
+    assert(store_open(SOC_DATA,&saved,sizeof(saved))==STORE_VALID);
+    assert(saved.remaining_uas<connected_saved.remaining_uas); /* 连接时允许 SOC 页写 */
+    connected=false;
+    puts("PASS save policy: automatic log/SOC flash writes allowed while connected");
 }
 
 int main(int argc,char **argv)

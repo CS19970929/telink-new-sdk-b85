@@ -177,6 +177,11 @@ void device_init(void)
         config_retry_ms = 0;
 }
 
+static bool storage_erase_allowed(void)
+{
+    return !device.sample.ma && blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN;
+}
+
 static void remember_soc_state(const Soc *p)
 {
     soc_track_valid=true;
@@ -317,7 +322,7 @@ static void service_soc(uint32_t ms)
         updated=true;
     }
     if (updated) {
-        WriteResult result=save_soc(&candidate,!device.sample.ma);
+        WriteResult result=save_soc(&candidate,storage_erase_allowed());
         if (result==WRITE_DONE) {device.soc=candidate;soc_attempts=0;}
         else if (result==WRITE_FAILED) ++soc_attempts;
     }
@@ -502,9 +507,9 @@ static void storage_event_poll(uint32_t ms)
         save_initial_config(ms);
     bool background = mode==SAMPLING && device.valid && device.configured &&
                       !device_busy() && !wired_busy() &&
-                      !(defaults_pending && !config_committed) &&
-                      blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN;
-    if (background && !device.sample.ma && space_pending) {
+                      !(defaults_pending && !config_committed);
+    bool erase_allowed=storage_erase_allowed();
+    if (background && erase_allowed && space_pending) {
         for (unsigned i=CONFIG_DATA;i<=SOC_DATA;++i) {
             unsigned bit=1u<<i;
             if (!(space_pending&bit)) continue;
@@ -526,7 +531,7 @@ static void storage_event_poll(uint32_t ms)
     }
     if (background && history_pending() && ms-log_flush_ms>=LOG_FLUSH_MS) {
         log_flush_ms=ms;
-        SaveStep result=history_flush_ex(!device.sample.ma);
+        SaveStep result=history_flush_ex(erase_allowed);
         if (result==SAVE_ERROR) device.storage_fault=true;
     }
 }
