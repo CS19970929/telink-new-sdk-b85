@@ -25,6 +25,7 @@ typedef struct {
 } Journal;
 static Journal journal[DOMAIN_COUNT];
 bool store_deferred;
+bool store_wrote;
 static struct {uint32_t seq, addr;} recent[EVENTS];
 static unsigned count;
 /* 兼容 LOG V2：继续识别旧日志代，防止已清除的旧事件重新出现。 */
@@ -186,6 +187,7 @@ static bool commit_body(Domain d,uint8_t *slot,uint8_t *verify)
     j->pending=0; j->latest=address; ++j->sequence;
     j->trusted_sectors|=1u<<(address>=base[d]+SECTOR);
     if (d==EVENT_DATA) index_log(slot+12,j->sequence,address);
+    store_wrote=true;
     return true;
 }
 
@@ -217,10 +219,11 @@ bool store_prepare_space(Domain d)
     return (!full && !obsolete) || recycle_sector(j,spare,base[d]+spare*SECTOR);
 }
 
-bool store_append(Domain d,const void *data,unsigned size)
+bool store_append_ex(Domain d,const void *data,unsigned size,bool allow_erase)
 {
     uint8_t slot[CONFIG_SLOT_BYTES],verify[CONFIG_SLOT_BYTES];
     store_deferred=false;
+    store_wrote=false;
     if ((unsigned)d>=DOMAIN_COUNT || !data) return false;
     Journal *j=&journal[d];
     if (!j->ready || size!=j->bytes || (d==EVENT_DATA && size!=LOG_PAYLOAD_BYTES)) return false;
@@ -263,6 +266,7 @@ bool store_append(Domain d,const void *data,unsigned size)
     if (j->next[sector]>=SECTOR) {
         sector^=1;
         if (j->next[sector]>=SECTOR) {
+            if (!allow_erase) {store_deferred=true;return false;}
             uint32_t erase=base[d]+sector*SECTOR;
             if (!recycle_sector(j,sector,erase)) return false;
             if (d==EVENT_DATA) {
@@ -296,19 +300,29 @@ bool store_append(Domain d,const void *data,unsigned size)
     return commit_body(d,slot,verify);
 }
 
+bool store_append(Domain d,const void *data,unsigned size)
+{
+    return store_append_ex(d,data,size,true);
+}
+
 StoreResult store_open_log(void)
 {
     return store_open(EVENT_DATA,NULL,LOG_PAYLOAD_BYTES);
 }
 
-bool store_log_append(uint16_t event)
+bool store_log_append_ex(uint16_t event, bool allow_erase)
 {
     if (!event) return false;
     /* 保持 V2 的 14 字节载荷及原日志代，旧更新/出厂回执位置保留为零。 */
     uint8_t payload[LOG_PAYLOAD_BYTES]={0};
     put32(payload,log_epoch);
     payload[12]=(uint8_t)event; payload[13]=event>>8;
-    return store_append(EVENT_DATA,payload,sizeof(payload));
+    return store_append_ex(EVENT_DATA,payload,sizeof(payload),allow_erase);
+}
+
+bool store_log_append(uint16_t event)
+{
+    return store_log_append_ex(event,true);
 }
 
 uint32_t store_log_sequence(void) {return journal[EVENT_DATA].sequence;}

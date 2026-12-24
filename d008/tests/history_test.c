@@ -23,6 +23,11 @@ bool store_log_append(uint16_t event)
     if (!permit) return false;
     seen[used++]=event; return true;
 }
+bool store_log_append_ex(uint16_t event, bool allow_erase)
+{
+    (void)allow_erase;
+    return store_log_append(event);
+}
 
 int main(void)
 {

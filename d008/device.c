@@ -18,8 +18,8 @@ static uint32_t config_hold_ms;
 static uint32_t fail_ms, quiet_ms;
 static Sleep sleep_state;
 static uint32_t service_ms, command_shutdown_ms;
-/* 仅启动或实际提交后检查备用空间，不做常驻周期性预擦除。 */
-static uint8_t space_pending=(1u<<CONFIG_DATA)|(1u<<SOC_DATA);
+/* 仅实际写入后检查备用空间，避免启动空闲时预擦除。 */
+static uint8_t space_pending;
 enum { CONFIG_HOLD_MS=1200 };
 enum { CONFIG_RETRY_MS=5000, STORAGE_ATTEMPTS=3 };
 static unsigned config_attempts, soc_attempts, shutdown_errors;
@@ -31,10 +31,17 @@ static void save_initial_config(uint32_t ms);
 static uint32_t shutdown_ms, shutdown_attempt_ms;
 enum { SHUTDOWN_SAVE_MS=1800, SHUTDOWN_RETRY_MS=20, SHUTDOWN_FLASH_MARGIN_MS=700 };
 enum { COMMAND_REPLY_MS = 500, SOC_REESTIMATE_REST_MS=5000,
-       SOC_SAVE_RETRY_MS=5000, QUIET_RECOVERY_RETRY_MS=5000, SHUTDOWN_FAIL_RETRY_MS=1000 };
+       SOC_SAVE_RETRY_MS=5000, QUIET_RECOVERY_RETRY_MS=5000, SHUTDOWN_FAIL_RETRY_MS=1000,
+       SOC_SAVE_STEP_PERCENT=1, SOC_STATE_CONFIRM_MS=5000, LOG_FLUSH_MS=500 };
 static bool soc_save_pending;
-static uint32_t soc_retry_ms, soc_rest_ms;
+static uint32_t soc_retry_ms, soc_rest_ms, log_flush_ms;
 static bool soc_resting;
+static bool soc_track_valid;
+static uint8_t soc_saved_percent, soc_saved_endpoint;
+static uint16_t soc_saved_alarm0, soc_saved_alarm1, soc_saved_third;
+static uint8_t soc_activity_state, soc_activity_pending;
+static uint32_t soc_activity_ms;
+enum { SOC_ACTIVITY_UNKNOWN, SOC_ACTIVITY_REST, SOC_ACTIVITY_CHARGE, SOC_ACTIVITY_DISCHARGE };
 static const uint32_t soc_update_id=D008_SOC_UPDATE_ID, cycle_update_id=D008_CYCLE_UPDATE_ID;
 typedef char SocPolicy[(D008_SOC_UPDATE_PERCENT<=101u && D008_CYCLE_UPDATE_COUNT<UINT16_MAX) ? 1 : -1];
 
@@ -84,6 +91,7 @@ static void restore_soc(void)
 static void restore_runtime_storage(void)
 {
     Device *d=&device;
+    soc_track_valid=false;
     if (d->configured && !d->soc.initialized) restore_soc();
     StoreResult log=store_open_log();
     d->storage_fault|=(d->configured && !store_available(SOC_DATA)) || log==STORE_IO_ERROR;
@@ -169,7 +177,59 @@ void device_init(void)
         config_retry_ms = 0;
 }
 
-static WriteResult save_soc(const Soc *candidate)
+static void remember_soc_state(const Soc *p)
+{
+    soc_track_valid=true;
+    soc_saved_percent=(uint8_t)soc_percent(p,&device.config);
+    soc_saved_endpoint=p->endpoint;
+    soc_saved_alarm0=device.control.alarm[0];
+    soc_saved_alarm1=device.control.alarm[1];
+    soc_saved_third=control_third(&device.control);
+}
+
+static uint8_t soc_activity(const Sample *s)
+{
+    if (s->ma<0) return SOC_ACTIVITY_CHARGE;
+    if (s->ma>0) return SOC_ACTIVITY_DISCHARGE;
+    return SOC_ACTIVITY_REST;
+}
+
+/* 关键事件和每 1% 变化触发待保存；实际写入由安全窗口中的 service_soc 执行。 */
+static void track_soc_save(uint32_t ms,bool sampled)
+{
+    if (!sampled || !device.configured || !device.soc.initialized) return;
+    uint8_t activity=soc_activity(&device.sample);
+    if (!soc_track_valid) {
+        remember_soc_state(&device.soc);
+        soc_activity_state=soc_activity_pending=activity;
+        soc_activity_ms=ms;
+        return;
+    }
+    if (soc_activity_state==SOC_ACTIVITY_UNKNOWN) {
+        soc_activity_state=soc_activity_pending=activity;
+        soc_activity_ms=ms;
+    }
+    unsigned percent=soc_percent(&device.soc,&device.config);
+    int delta=(int)percent-(int)soc_saved_percent;
+    if (delta<0) delta=-delta;
+    if ((unsigned)delta>=SOC_SAVE_STEP_PERCENT ||
+        device.soc.endpoint!=soc_saved_endpoint ||
+        device.control.alarm[0]!=soc_saved_alarm0 ||
+        device.control.alarm[1]!=soc_saved_alarm1 ||
+        control_third(&device.control)!=soc_saved_third)
+        soc_save_pending=true;
+    if (activity!=soc_activity_pending) {
+        soc_activity_pending=activity;
+        soc_activity_ms=ms;
+    }
+    if (soc_activity_pending!=soc_activity_state &&
+        ms-soc_activity_ms>=SOC_STATE_CONFIRM_MS) {
+        soc_activity_state=soc_activity_pending;
+        soc_save_pending=true;
+    }
+}
+
+static WriteResult save_soc(const Soc *candidate,bool allow_erase)
 {
     store_deferred=false;
     if (!candidate->initialized || !device.configured) return WRITE_FAILED;
@@ -181,12 +241,13 @@ static WriteResult save_soc(const Soc *candidate)
     }
     if (!store_available(SOC_DATA)) return WRITE_FAILED;
     SocSnapshot s=soc_snapshot(candidate,&device.config);
-    if (!store_append(SOC_DATA,&s,sizeof(s))) {
+    if (!store_append_ex(SOC_DATA,&s,sizeof(s),allow_erase)) {
         if (!store_deferred) device.storage_fault=true;
         return store_deferred?WRITE_DEFERRED:WRITE_FAILED;
     }
     soc_save_pending=false;
-    space_pending|=1u<<SOC_DATA;
+    if (store_wrote) space_pending|=1u<<SOC_DATA;
+    remember_soc_state(candidate);
     return WRITE_DONE;
 }
 
@@ -200,7 +261,7 @@ SaveStep device_checkpoint(bool *soc_saved)
         *soc_saved=true;
     bool soc_wait=false;
     if (!*soc_saved) {
-        WriteResult result=save_soc(&device.soc);
+        WriteResult result=save_soc(&device.soc,true);
         if (result==WRITE_DEFERRED) soc_wait=true;
         else {
             *soc_saved=true; /* 本轮 SOC 完成或明确失败，不阻塞独立日志。 */
@@ -220,7 +281,7 @@ WriteResult device_set_soc(unsigned percent,uint32_t ms)
         return WRITE_FAILED;
     Soc candidate=device.soc;
     soc_manual(&candidate,&device.config,percent,ms);
-    WriteResult result=save_soc(&candidate);
+    WriteResult result=save_soc(&candidate,true);
     if (result==WRITE_DONE) device.soc=candidate;
     return result;
 }
@@ -231,7 +292,7 @@ WriteResult device_set_cycle(unsigned cycles)
         command_shutdown_pending || ota_in_progress()) return WRITE_FAILED;
     Soc candidate=device.soc;
     soc_set_cycles(&candidate,&device.config,cycles);
-    WriteResult result=save_soc(&candidate);
+    WriteResult result=save_soc(&candidate,true);
     if (result==WRITE_DONE) device.soc=candidate;
     return result;
 }
@@ -256,7 +317,7 @@ static void service_soc(uint32_t ms)
         updated=true;
     }
     if (updated) {
-        WriteResult result=save_soc(&candidate);
+        WriteResult result=save_soc(&candidate,!device.sample.ma);
         if (result==WRITE_DONE) {device.soc=candidate;soc_attempts=0;}
         else if (result==WRITE_FAILED) ++soc_attempts;
     }
@@ -378,12 +439,15 @@ static void save_initial_config(uint32_t ms)
         }
     }
 
-    if (config_committed ||
-        (device.configured && store_append(CONFIG_DATA, &device.config, sizeof(device.config)))) {
+    bool committed=config_committed;
+    if (!committed && device.configured) {
+        committed=store_append(CONFIG_DATA, &device.config, sizeof(device.config));
+        if (committed && store_wrote) space_pending|=1u<<CONFIG_DATA;
+    }
+    if (committed) {
         init_storage_pending = defaults_pending = false;
         config_committed = true;
         config_attempts = 0;
-        space_pending|=1u<<CONFIG_DATA;
         return;
     }
 
@@ -436,8 +500,11 @@ static void storage_event_poll(uint32_t ms)
 
     if (mode == SAMPLING && save_due)
         save_initial_config(ms);
-    if (space_pending && mode==SAMPLING && !wired_busy() &&
-        blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN) {
+    bool background = mode==SAMPLING && device.valid && device.configured &&
+                      !device_busy() && !wired_busy() &&
+                      !(defaults_pending && !config_committed) &&
+                      blc_ll_getCurrentState()!=BLS_LINK_STATE_CONN;
+    if (background && !device.sample.ma && space_pending) {
         for (unsigned i=CONFIG_DATA;i<=SOC_DATA;++i) {
             unsigned bit=1u<<i;
             if (!(space_pending&bit)) continue;
@@ -446,14 +513,21 @@ static void storage_event_poll(uint32_t ms)
                 device.storage_fault=true;
                 space_pending&=~bit;
             }
+            return;
         }
     }
-    if (mode==SAMPLING && device.valid && device.configured && !device_busy() &&
-        !(defaults_pending && !config_committed) && soc_attempts<STORAGE_ATTEMPTS && ms-soc_retry_ms>=SOC_SAVE_RETRY_MS &&
+    if (background && soc_attempts<STORAGE_ATTEMPTS &&
+        ms-soc_retry_ms>=SOC_SAVE_RETRY_MS &&
         (soc_save_pending || device.soc.soc_id<soc_update_id ||
         device.soc.cycle_id<cycle_update_id)) {
         soc_retry_ms=ms;
         service_soc(ms);
+        return;
+    }
+    if (background && history_pending() && ms-log_flush_ms>=LOG_FLUSH_MS) {
+        log_flush_ms=ms;
+        SaveStep result=history_flush_ex(!device.sample.ma);
+        if (result==SAVE_ERROR) device.storage_fault=true;
     }
 }
 
@@ -554,7 +628,7 @@ WriteResult device_set_config(const Config *c)
     config_committed = true;
     init_storage_pending = defaults_pending = false;
     config_attempts = 0;
-    space_pending|=1u<<CONFIG_DATA;
+    if (store_wrote) space_pending|=1u<<CONFIG_DATA;
     if (!hardware) return WRITE_DONE;
 
     /* 在线硬件改参只写变化的保护字节；RTU 等待实际读回。 */
@@ -733,6 +807,7 @@ void device_measure(uint32_t ms)
     soc_resting=rest;
     if (sampled && d->soc.initialized)
         control_soc(&d->control,&d->config,soc_percent(&d->soc,&d->config),ms);
+    track_soc_save(ms,sampled);
 
     uint16_t active=control_third(&d->control);
     /* 仅本地休眠副本：真实电压独立于 SOC/输出资格。

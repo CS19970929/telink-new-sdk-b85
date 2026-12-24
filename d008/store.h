@@ -19,11 +19,14 @@ StoreResult store_open_config(Config *latest);
 bool store_available(Domain domain);
 /* 同步调用的暂缓原因由 NOR 端报告，主循环下次再试。 */
 extern bool store_deferred;
+extern bool store_wrote;
 bool store_append(Domain domain, const void *data, unsigned size);
+bool store_append_ex(Domain domain, const void *data, unsigned size, bool allow_erase);
 bool store_prepare_space(Domain domain);
 enum { LOG_PAYLOAD_BYTES=14 };
 StoreResult store_open_log(void);
 bool store_log_append(uint16_t event);
+bool store_log_append_ex(uint16_t event, bool allow_erase);
 uint32_t store_log_sequence(void);
 bool store_log_degraded(void);
 unsigned store_events(void);

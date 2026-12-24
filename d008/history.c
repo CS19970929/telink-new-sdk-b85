@@ -37,6 +37,11 @@ void history_observe(uint16_t active,uint32_t ms)
         if ((rising&(1u<<i)) && ids[i]) history_note(ids[i],ms);
 }
 
+bool history_pending(void)
+{
+    return count != 0;
+}
+
 unsigned history_count(void)
 {
     unsigned total=count+store_events();
@@ -51,7 +56,7 @@ bool history_at(unsigned i,uint16_t *event)
     return true;
 }
 
-SaveStep history_flush(void)
+SaveStep history_flush_ex(bool allow_erase)
 {
     if (!store_available(EVENT_DATA) && store_open_log()==STORE_IO_ERROR) return SAVE_ERROR;
     if (uncertain) {
@@ -66,10 +71,15 @@ SaveStep history_flush(void)
     if (!count) return SAVE_DONE;
     uncertain_seq=store_log_sequence()+1u;
     uncertain_head=queued-count;
-    if (!store_log_append(pending[first])) {
+    if (!store_log_append_ex(pending[first], allow_erase)) {
         uncertain=!store_available(EVENT_DATA);
         return store_deferred ? SAVE_WAIT : SAVE_ERROR;
     }
     first=(first+1)%DEPTH; --count;
     return count ? SAVE_MORE : store_log_degraded() ? SAVE_ERROR : SAVE_DONE;
+}
+
+SaveStep history_flush(void)
+{
+    return history_flush_ex(true);
 }
